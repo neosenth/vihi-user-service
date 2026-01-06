@@ -8,7 +8,7 @@ import (
 
 	"vihi-user-service/pkg/contextutil"
 
-	commonv1 "git.xsenth.com/neosenth/vihi-proto-registry/gen/go/common/v1"
+	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
 )
 
 // Internal errors that can be mapped to public ones

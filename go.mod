@@ -5,7 +5,7 @@ go 1.25.1
 require (
 	connectrpc.com/connect v1.19.1
 	connectrpc.com/grpcreflect v1.3.0
-	git.xsenth.com/neosenth/vihi-proto-registry v0.0.2
+	git.xsenth.com/neosenth/vihi-gen-go v0.0.2
 	github.com/golang-jwt/jwt/v5 v5.3.0
 	github.com/google/uuid v1.6.0
 	github.com/joho/godotenv v1.5.1
@@ -15,9 +15,6 @@ require (
 	golang.org/x/crypto v0.46.0
 	golang.org/x/net v0.48.0
 )
-
-// Use local proto-registry for development
-// replace git.xsenth.com/neosenth/vihi-proto-registry => ../vihi-proto-registry
 
 require (
 	github.com/cespare/xxhash/v2 v2.2.0 // indirect
