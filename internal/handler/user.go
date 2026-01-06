@@ -16,11 +16,14 @@ import (
 	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
 )
 
+// UserHandler implements the UserService gRPC service.
+// It coordinates between the incoming transport layer (ConnectRPC) and the internal business logic (service layer).
 type UserHandler struct {
 	service *service.UserService
 	config  *config.Config
 }
 
+// NewUserHandler creates a new instance of UserHandler with the provided service and configuration.
 func NewUserHandler(service *service.UserService, cfg *config.Config) *UserHandler {
 	return &UserHandler{
 		service: service,
@@ -30,6 +33,8 @@ func NewUserHandler(service *service.UserService, cfg *config.Config) *UserHandl
 
 // User CRUD operations
 
+// CreateUser handles the registration of a new user in the system.
+// It takes user credentials and returns the created user profile.
 func (h *UserHandler) CreateUser(ctx context.Context, req *connect.Request[userv1.CreateUserRequest]) (*connect.Response[userv1.CreateUserResponse], error) {
 	user, err := h.service.CreateUser(ctx, req.Msg.Username, req.Msg.Email, req.Msg.Password, req.Msg.Phone)
 	if err != nil {
@@ -41,6 +46,7 @@ func (h *UserHandler) CreateUser(ctx context.Context, req *connect.Request[userv
 	}), nil
 }
 
+// GetUser retrieves a single user profile by their unique identifier.
 func (h *UserHandler) GetUser(ctx context.Context, req *connect.Request[userv1.GetUserRequest]) (*connect.Response[userv1.GetUserResponse], error) {
 	id, err := uuid.Parse(req.Msg.Id)
 	if err != nil {
@@ -57,6 +63,8 @@ func (h *UserHandler) GetUser(ctx context.Context, req *connect.Request[userv1.G
 	}), nil
 }
 
+// UpdateUser modifies an existing user profile.
+// It supports partial updates using optional fields in the request.
 func (h *UserHandler) UpdateUser(ctx context.Context, req *connect.Request[userv1.UpdateUserRequest]) (*connect.Response[userv1.UpdateUserResponse], error) {
 	id, err := uuid.Parse(req.Msg.Id)
 	if err != nil {
@@ -94,6 +102,7 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *connect.Request[userv
 	}), nil
 }
 
+// DeleteUser permanently removes a user from the system.
 func (h *UserHandler) DeleteUser(ctx context.Context, req *connect.Request[userv1.DeleteUserRequest]) (*connect.Response[userv1.DeleteUserResponse], error) {
 	id, err := uuid.Parse(req.Msg.Id)
 	if err != nil {
@@ -109,6 +118,7 @@ func (h *UserHandler) DeleteUser(ctx context.Context, req *connect.Request[userv
 	}), nil
 }
 
+// ListUsers retrieves a paginated list of all users in the system.
 func (h *UserHandler) ListUsers(ctx context.Context, req *connect.Request[userv1.ListUsersRequest]) (*connect.Response[userv1.ListUsersResponse], error) {
 	page := int32(1)
 	pageSize := int32(h.config.DefaultPageSize)
@@ -155,6 +165,7 @@ func (h *UserHandler) ListUsers(ctx context.Context, req *connect.Request[userv1
 
 // Authentication
 
+// Authenticate verifies user credentials and returns a set of tokens (access and refresh).
 func (h *UserHandler) Authenticate(ctx context.Context, req *connect.Request[userv1.AuthenticateRequest]) (*connect.Response[userv1.AuthenticateResponse], error) {
 	user, accessToken, refreshToken, expiresAt, err := h.service.Authenticate(ctx, req.Msg.Email, req.Msg.Password)
 	if err != nil {
@@ -169,6 +180,7 @@ func (h *UserHandler) Authenticate(ctx context.Context, req *connect.Request[use
 	}), nil
 }
 
+// RefreshToken issues a new access token using a valid refresh token.
 func (h *UserHandler) RefreshToken(ctx context.Context, req *connect.Request[userv1.RefreshTokenRequest]) (*connect.Response[userv1.RefreshTokenResponse], error) {
 	accessToken, refreshToken, expiresAt, err := h.service.RefreshToken(ctx, req.Msg.RefreshToken)
 	if err != nil {
@@ -182,6 +194,7 @@ func (h *UserHandler) RefreshToken(ctx context.Context, req *connect.Request[use
 	}), nil
 }
 
+// ValidateToken checks if a given access token is currently valid.
 func (h *UserHandler) ValidateToken(ctx context.Context, req *connect.Request[userv1.ValidateTokenRequest]) (*connect.Response[userv1.ValidateTokenResponse], error) {
 	userID, expiresAt, err := h.service.ValidateToken(ctx, req.Msg.Token)
 	if err != nil {
@@ -197,6 +210,7 @@ func (h *UserHandler) ValidateToken(ctx context.Context, req *connect.Request[us
 	}), nil
 }
 
+// Logout invalidates a user's session by revoking their refresh token.
 func (h *UserHandler) Logout(ctx context.Context, req *connect.Request[userv1.LogoutRequest]) (*connect.Response[userv1.LogoutResponse], error) {
 	if err := h.service.Logout(ctx, req.Msg.RefreshToken); err != nil {
 		return nil, err
@@ -209,6 +223,7 @@ func (h *UserHandler) Logout(ctx context.Context, req *connect.Request[userv1.Lo
 
 // OTP operations
 
+// SendOTP generates and sends a One-Time Password to the user's registered channel.
 func (h *UserHandler) SendOTP(ctx context.Context, req *connect.Request[userv1.SendOTPRequest]) (*connect.Response[userv1.SendOTPResponse], error) {
 	userID, err := uuid.Parse(req.Msg.UserId)
 	if err != nil {
@@ -226,6 +241,7 @@ func (h *UserHandler) SendOTP(ctx context.Context, req *connect.Request[userv1.S
 	}), nil
 }
 
+// VerifyOTP checks if the provided One-Time Password is correct for the user.
 func (h *UserHandler) VerifyOTP(ctx context.Context, req *connect.Request[userv1.VerifyOTPRequest]) (*connect.Response[userv1.VerifyOTPResponse], error) {
 	userID, err := uuid.Parse(req.Msg.UserId)
 	if err != nil {
@@ -245,6 +261,7 @@ func (h *UserHandler) VerifyOTP(ctx context.Context, req *connect.Request[userv1
 
 // Follow operations
 
+// FollowUser establishes a follow relationship between two users.
 func (h *UserHandler) FollowUser(ctx context.Context, req *connect.Request[userv1.FollowUserRequest]) (*connect.Response[userv1.FollowUserResponse], error) {
 	followerID, err := uuid.Parse(req.Msg.FollowerId)
 	if err != nil {
@@ -264,6 +281,7 @@ func (h *UserHandler) FollowUser(ctx context.Context, req *connect.Request[userv
 	}), nil
 }
 
+// UnfollowUser removes a follow relationship between two users.
 func (h *UserHandler) UnfollowUser(ctx context.Context, req *connect.Request[userv1.UnfollowUserRequest]) (*connect.Response[userv1.UnfollowUserResponse], error) {
 	followerID, err := uuid.Parse(req.Msg.FollowerId)
 	if err != nil {
@@ -283,6 +301,7 @@ func (h *UserHandler) UnfollowUser(ctx context.Context, req *connect.Request[use
 	}), nil
 }
 
+// GetFollowers retrieves a paginated list of users who are following the specified user.
 func (h *UserHandler) GetFollowers(ctx context.Context, req *connect.Request[userv1.GetFollowersRequest]) (*connect.Response[userv1.GetFollowersResponse], error) {
 	userID, err := uuid.Parse(req.Msg.UserId)
 	if err != nil {
@@ -332,6 +351,7 @@ func (h *UserHandler) GetFollowers(ctx context.Context, req *connect.Request[use
 	}), nil
 }
 
+// GetFollowing retrieves a paginated list of users whom the specified user is following.
 func (h *UserHandler) GetFollowing(ctx context.Context, req *connect.Request[userv1.GetFollowingRequest]) (*connect.Response[userv1.GetFollowingResponse], error) {
 	userID, err := uuid.Parse(req.Msg.UserId)
 	if err != nil {
@@ -383,6 +403,7 @@ func (h *UserHandler) GetFollowing(ctx context.Context, req *connect.Request[use
 
 // Helpers
 
+// toProtoUser converts an internal User model to its Protobuf representation.
 func toProtoUser(u *models.User) *userv1.User {
 	if u == nil {
 		return nil
