@@ -7,17 +7,21 @@ import (
 )
 
 type User struct {
-	ID            uuid.UUID `db:"id"`
-	Username      string    `db:"username"`
-	Email         string    `db:"email"`
-	Phone         *string   `db:"phone"`
-	PasswordHash  string    `db:"password_hash"`
-	EmailVerified bool      `db:"email_verified"`
-	PhoneVerified bool      `db:"phone_verified"`
-	AvatarURL     *string   `db:"avatar_url"`
-	Bio           *string   `db:"bio"`
-	CreatedAt     time.Time `db:"created_at"`
-	UpdatedAt     time.Time `db:"updated_at"`
+	ID                  uuid.UUID  `db:"id"`
+	Username            string     `db:"username"`
+	Email               *string    `db:"email"` // Nullable for phone-only users
+	Phone               *string    `db:"phone"`
+	PasswordHash        *string    `db:"password_hash"` // Nullable for phone-only users
+	EmailVerified       bool       `db:"email_verified"`
+	PhoneVerified       bool       `db:"phone_verified"`
+	AvatarURL           *string    `db:"avatar_url"`
+	Bio                 *string    `db:"bio"`
+	AuthProvider        string     `db:"auth_provider"` // 'local', 'phone', 'google'
+	GoogleID            *string    `db:"google_id"`
+	LastUsernameChange  *time.Time `db:"last_username_change"`
+	UsernameChangeCount int        `db:"username_change_count"`
+	CreatedAt           time.Time  `db:"created_at"`
+	UpdatedAt           time.Time  `db:"updated_at"`
 }
 
 type Session struct {
@@ -26,6 +30,10 @@ type Session struct {
 	Token        string    `db:"token"`
 	RefreshToken string    `db:"refresh_token"`
 	ExpiresAt    time.Time `db:"expires_at"`
+	DeviceID     *string   `db:"device_id"`
+	DeviceName   *string   `db:"device_name"`
+	IPAddress    *string   `db:"ip_address"`
+	UserAgent    *string   `db:"user_agent"`
 	CreatedAt    time.Time `db:"created_at"`
 	UpdatedAt    time.Time `db:"updated_at"`
 }
@@ -37,13 +45,23 @@ type Follow struct {
 }
 
 type OTP struct {
-	ID        uuid.UUID `db:"id"`
-	UserID    uuid.UUID `db:"user_id"`
-	Code      string    `db:"code"`
-	Type      string    `db:"type"`
-	Channel   string    `db:"channel"`
-	ExpiresAt time.Time `db:"expires_at"`
+	ID         uuid.UUID  `db:"id"`
+	UserID     uuid.UUID  `db:"user_id"`
+	Code       string     `db:"code"`
+	Type       string     `db:"type"`
+	Channel    string     `db:"channel"`
+	ExpiresAt  time.Time  `db:"expires_at"`
 	VerifiedAt *time.Time `db:"verified_at"`
-	CreatedAt time.Time `db:"created_at"`
+	CreatedAt  time.Time  `db:"created_at"`
 }
 
+// PhoneLoginOTP is for phone-based login (not tied to a user initially)
+type PhoneLoginOTP struct {
+	ID         uuid.UUID  `db:"id"`
+	Phone      string     `db:"phone"`
+	Code       string     `db:"code"`
+	Attempts   int        `db:"attempts"`
+	ExpiresAt  time.Time  `db:"expires_at"`
+	VerifiedAt *time.Time `db:"verified_at"`
+	CreatedAt  time.Time  `db:"created_at"`
+}

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"math"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -80,16 +81,20 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *connect.Request[userv
 		user.Username = *req.Msg.Username
 	}
 	if req.Msg.Email != nil {
-		user.Email = *req.Msg.Email
+		emailVal := *req.Msg.Email
+		user.Email = &emailVal
 	}
 	if req.Msg.Phone != nil {
-		user.Phone = req.Msg.Phone
+		phoneVal := *req.Msg.Phone
+		user.Phone = &phoneVal
 	}
 	if req.Msg.AvatarUrl != nil {
-		user.AvatarURL = req.Msg.AvatarUrl
+		avatarVal := *req.Msg.AvatarUrl
+		user.AvatarURL = &avatarVal
 	}
 	if req.Msg.Bio != nil {
-		user.Bio = req.Msg.Bio
+		bioVal := *req.Msg.Bio
+		user.Bio = &bioVal
 	}
 
 	updatedUser, err := h.service.UpdateUser(ctx, user)
@@ -403,28 +408,270 @@ func (h *UserHandler) GetFollowing(ctx context.Context, req *connect.Request[use
 
 // Helpers
 
+// Phone OTP Authentication
+
+// SendPhoneLoginOTP sends an OTP to the phone number
+func (h *UserHandler) SendPhoneLoginOTP(ctx context.Context, req *connect.Request[userv1.SendPhoneLoginOTPRequest]) (*connect.Response[userv1.SendPhoneLoginOTPResponse], error) {
+	retryAfter, err := h.service.SendPhoneLoginOTP(ctx, req.Msg.Phone)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.SendPhoneLoginOTPResponse{
+		Success:           true,
+		RetryAfterSeconds: retryAfter,
+	}), nil
+}
+
+// VerifyPhoneLoginOTP verifies the OTP and logs in or creates a new user
+func (h *UserHandler) VerifyPhoneLoginOTP(ctx context.Context, req *connect.Request[userv1.VerifyPhoneLoginOTPRequest]) (*connect.Response[userv1.VerifyPhoneLoginOTPResponse], error) {
+	user, accessToken, refreshToken, expiresAt, isNewUser, err := h.service.VerifyPhoneLoginOTP(
+		ctx, req.Msg.Phone, req.Msg.Code, req.Msg.DeviceId, req.Msg.DeviceName,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.VerifyPhoneLoginOTPResponse{
+		User:         toProtoUser(user),
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		ExpiresAt:    expiresAt.Unix(),
+		IsNewUser:    isNewUser,
+	}), nil
+}
+
+// Google OAuth
+
+// GoogleAuth authenticates a user with Google ID token (mobile flow)
+func (h *UserHandler) GoogleAuth(ctx context.Context, req *connect.Request[userv1.GoogleAuthRequest]) (*connect.Response[userv1.GoogleAuthResponse], error) {
+	user, accessToken, refreshToken, expiresAt, isNewUser, err := h.service.GoogleAuth(
+		ctx, req.Msg.IdToken, req.Msg.DeviceId, req.Msg.DeviceName,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.GoogleAuthResponse{
+		User:         toProtoUser(user),
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		ExpiresAt:    expiresAt.Unix(),
+		IsNewUser:    isNewUser,
+	}), nil
+}
+
+// GetGoogleAuthURL generates a Google OAuth authorization URL
+func (h *UserHandler) GetGoogleAuthURL(ctx context.Context, req *connect.Request[userv1.GetGoogleAuthURLRequest]) (*connect.Response[userv1.GetGoogleAuthURLResponse], error) {
+	authURL := h.service.GetGoogleAuthURL(req.Msg.RedirectUri, req.Msg.State)
+	return connect.NewResponse(&userv1.GetGoogleAuthURLResponse{
+		AuthUrl: authURL,
+	}), nil
+}
+
+// GoogleAuthCallback handles Google OAuth callback (web flow)
+func (h *UserHandler) GoogleAuthCallback(ctx context.Context, req *connect.Request[userv1.GoogleAuthCallbackRequest]) (*connect.Response[userv1.GoogleAuthCallbackResponse], error) {
+	if req.Msg.Code == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "authorization code is required", map[string]string{"code": "cannot be empty"})
+	}
+	if req.Msg.GetRedirectUri() == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "redirect URI is required", map[string]string{"redirectUri": "cannot be empty"})
+	}
+
+	user, accessToken, refreshToken, expiresAt, isNewUser, err := h.service.GoogleAuthCallback(
+		ctx,
+		req.Msg.Code,
+		req.Msg.GetRedirectUri(),
+		req.Msg.DeviceId,
+		req.Msg.DeviceName,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.GoogleAuthCallbackResponse{
+		User:         toProtoUser(user),
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		ExpiresAt:    expiresAt.Unix(),
+		IsNewUser:    isNewUser,
+	}), nil
+}
+
+// Account Linking
+
+// LinkGoogleAccount links a Google account to an existing user
+func (h *UserHandler) LinkGoogleAccount(ctx context.Context, req *connect.Request[userv1.LinkGoogleAccountRequest]) (*connect.Response[userv1.LinkGoogleAccountResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+
+	user, err := h.service.LinkGoogleAccount(ctx, userID, req.Msg.IdToken)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.LinkGoogleAccountResponse{
+		Success: true,
+		User:    toProtoUser(user),
+	}), nil
+}
+
+// LinkPhoneNumber links a phone number to an existing user
+func (h *UserHandler) LinkPhoneNumber(ctx context.Context, req *connect.Request[userv1.LinkPhoneNumberRequest]) (*connect.Response[userv1.LinkPhoneNumberResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+
+	user, err := h.service.LinkPhoneNumber(ctx, userID, req.Msg.Phone, req.Msg.Code)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.LinkPhoneNumberResponse{
+		Success: true,
+		User:    toProtoUser(user),
+	}), nil
+}
+
+// Username Management
+
+// UpdateUsername updates the username if allowed
+func (h *UserHandler) UpdateUsername(ctx context.Context, req *connect.Request[userv1.UpdateUsernameRequest]) (*connect.Response[userv1.UpdateUsernameResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+
+	user, nextChangeAt, err := h.service.UpdateUsername(ctx, userID, req.Msg.NewUsername)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.UpdateUsernameResponse{
+		User:                toProtoUser(user),
+		NextChangeAllowedAt: nextChangeAt.Unix(),
+	}), nil
+}
+
+// Session Management
+
+// GetActiveSessions returns all active sessions for a user
+func (h *UserHandler) GetActiveSessions(ctx context.Context, req *connect.Request[userv1.GetActiveSessionsRequest]) (*connect.Response[userv1.GetActiveSessionsResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+
+	sessions, err := h.service.GetActiveSessions(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	protoSessions := make([]*userv1.Session, len(sessions))
+	for i, sess := range sessions {
+		protoSessions[i] = &userv1.Session{
+			Id:         sess.ID.String(),
+			DeviceId:   getStringValue(sess.DeviceID),
+			DeviceName: getStringValue(sess.DeviceName),
+			IpAddress:  getStringValue(sess.IPAddress),
+			UserAgent:  getStringValue(sess.UserAgent),
+			CreatedAt:  sess.CreatedAt.Unix(),
+			ExpiresAt:  sess.ExpiresAt.Unix(),
+		}
+	}
+
+	return connect.NewResponse(&userv1.GetActiveSessionsResponse{
+		Sessions: protoSessions,
+	}), nil
+}
+
+// RevokeSession revokes a specific session
+func (h *UserHandler) RevokeSession(ctx context.Context, req *connect.Request[userv1.RevokeSessionRequest]) (*connect.Response[userv1.RevokeSessionResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+
+	sessionID, err := uuid.Parse(req.Msg.SessionId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid session id format", map[string]string{"sessionId": "must be a valid UUID"})
+	}
+
+	if err := h.service.RevokeSession(ctx, userID, sessionID); err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.RevokeSessionResponse{
+		Success: true,
+	}), nil
+}
+
+// Helpers
+
 // toProtoUser converts an internal User model to its Protobuf representation.
 func toProtoUser(u *models.User) *userv1.User {
 	if u == nil {
 		return nil
 	}
+
+	// Determine auth provider
+	var authProvider userv1.AuthProvider
+	switch u.AuthProvider {
+	case "local":
+		authProvider = userv1.AuthProvider_AUTH_PROVIDER_LOCAL
+	case "phone":
+		authProvider = userv1.AuthProvider_AUTH_PROVIDER_PHONE
+	case "google":
+		authProvider = userv1.AuthProvider_AUTH_PROVIDER_GOOGLE
+	default:
+		authProvider = userv1.AuthProvider_AUTH_PROVIDER_UNSPECIFIED
+	}
+
+	// Calculate can_change_username and next_username_change_at
+	canChange := canChangeUsername(u)
+	var nextChangeAt int64
+	if u.LastUsernameChange != nil {
+		nextChangeAt = u.LastUsernameChange.Add(30 * 24 * time.Hour).Unix()
+	}
+
 	p := &userv1.User{
-		Id:            u.ID.String(),
-		Username:      u.Username,
-		Email:         u.Email,
-		EmailVerified: u.EmailVerified,
-		PhoneVerified: u.PhoneVerified,
-		CreatedAt:     u.CreatedAt.Unix(),
-		UpdatedAt:     u.UpdatedAt.Unix(),
-	}
-	if u.Phone != nil {
-		p.Phone = *u.Phone
-	}
-	if u.AvatarURL != nil {
-		p.AvatarUrl = *u.AvatarURL
-	}
-	if u.Bio != nil {
-		p.Bio = *u.Bio
+		Id:                   u.ID.String(),
+		Username:             u.Username,
+		Email:                getStringValue(u.Email),
+		Phone:                getStringValue(u.Phone),
+		EmailVerified:        u.EmailVerified,
+		PhoneVerified:        u.PhoneVerified,
+		AvatarUrl:            getStringValue(u.AvatarURL),
+		Bio:                  getStringValue(u.Bio),
+		AuthProvider:         authProvider,
+		CanChangeUsername:    canChange,
+		NextUsernameChangeAt: nextChangeAt,
+		CreatedAt:            u.CreatedAt.Unix(),
+		UpdatedAt:            u.UpdatedAt.Unix(),
 	}
 	return p
+}
+
+// getStringValue safely gets string value from pointer
+func getStringValue(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// canChangeUsername checks if user can change username (same logic as service)
+func canChangeUsername(user *models.User) bool {
+	// First login: always allowed (username_change_count == 0)
+	if user.UsernameChangeCount == 0 {
+		return true
+	}
+	// After first change: once per 30 days
+	if user.LastUsernameChange == nil {
+		return true
+	}
+	return time.Since(*user.LastUsernameChange) >= 30*24*time.Hour
 }

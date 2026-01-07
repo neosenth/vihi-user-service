@@ -41,6 +41,30 @@ type Config struct {
 
 	// Rate Limiting
 	RateLimits map[string]RateLimitConfig
+
+	// Google OAuth
+	GoogleClientID     string
+	GoogleClientSecret string
+
+	// Email OTP Notification Config
+	EmailOTPTemplateName  string
+	EmailOTPFromName      string
+	EmailOTPFromEmail     string
+	EmailOTPSubject       string
+	EmailOTPExpiryMinutes int
+	EmailOTPCompanyName   string
+
+	// SMS OTP Notification Config
+	SMSOTPTemplateName  string
+	SMSOTPExpiryMinutes int
+
+	// Kafka Config
+	KafkaBrokers    string
+	KafkaEmailTopic string
+	KafkaSMSTopic   string
+
+	// Session Management
+	MaxSessionsPerUser int
 }
 
 func Load() *Config {
@@ -68,6 +92,30 @@ func Load() *Config {
 		DefaultPageSize:  getEnvAsInt("DEFAULT_PAGE_SIZE", 10),
 		MaxPageSize:      getEnvAsInt("MAX_PAGE_SIZE", 100),
 		EnableReflection: getEnvAsBool("ENABLE_REFLECTION", true),
+
+		// Google OAuth
+		GoogleClientID:     getEnv("GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret: getEnv("GOOGLE_CLIENT_SECRET", ""),
+
+		// Email OTP Notification Config
+		EmailOTPTemplateName:  getEnv("EMAIL_OTP_TEMPLATE_NAME", "NEOSENTH_EMAIL_OTP"),
+		EmailOTPFromName:      getEnv("EMAIL_OTP_FROM_NAME", "Neosenth Auth"),
+		EmailOTPFromEmail:     getEnv("EMAIL_OTP_FROM_EMAIL", "no-reply@neosenth.com"),
+		EmailOTPSubject:       getEnv("EMAIL_OTP_SUBJECT", "Your OTP Code"),
+		EmailOTPExpiryMinutes: getEnvAsInt("EMAIL_OTP_EXPIRY_MINUTES", 10),
+		EmailOTPCompanyName:   getEnv("EMAIL_OTP_COMPANY_NAME", "NEOSENTH"),
+
+		// SMS OTP Notification Config
+		SMSOTPTemplateName:  getEnv("SMS_OTP_TEMPLATE_NAME", "NEOSENTH_SMS_OTP"),
+		SMSOTPExpiryMinutes: getEnvAsInt("SMS_OTP_EXPIRY_MINUTES", 10),
+
+		// Kafka Config
+		KafkaBrokers:    getEnv("KAFKA_BROKERS", "localhost:9092"),
+		KafkaEmailTopic: getEnv("KAFKA_EMAIL_TOPIC", "email-notifications"),
+		KafkaSMSTopic:   getEnv("KAFKA_SMS_TOPIC", "sms-notifications"),
+
+		// Session Management
+		MaxSessionsPerUser: getEnvAsInt("MAX_SESSIONS_PER_USER", 5),
 	}
 
 	// Initialize Rate Limits
@@ -92,6 +140,16 @@ func Load() *Config {
 			// 5 account creations per 24 hours - prevents spam account creation
 			Limit:  getEnvAsInt("RL_CREATE_USER_LIMIT", 5),
 			Window: getEnvAsDuration("RL_CREATE_USER_WINDOW", 24*time.Hour),
+		},
+		"/user.v1.UserService/SendPhoneLoginOTP": {
+			// 3 OTPs per phone per 10 minutes - prevents spam
+			Limit:  getEnvAsInt("RL_PHONE_OTP_LIMIT", 3),
+			Window: getEnvAsDuration("RL_PHONE_OTP_WINDOW", 10*time.Minute),
+		},
+		"/user.v1.UserService/VerifyPhoneLoginOTP": {
+			// 5 verification attempts per 15 minutes - allows for typos
+			Limit:  getEnvAsInt("RL_VERIFY_PHONE_OTP_LIMIT", 5),
+			Window: getEnvAsDuration("RL_VERIFY_PHONE_OTP_WINDOW", 15*time.Minute),
 		},
 	}
 

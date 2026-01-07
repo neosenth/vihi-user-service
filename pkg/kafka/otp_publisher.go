@@ -1,0 +1,172 @@
+package kafka
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/segmentio/kafka-go"
+)
+
+type EmailOTPConfig struct {
+	TemplateName  string
+	FromName      string
+	FromEmail     string
+	Subject       string
+	ExpiryMinutes int
+	CompanyName   string
+}
+
+type SMSOTPConfig struct {
+	TemplateName  string
+	ExpiryMinutes int
+}
+
+type OTPPublisher struct {
+	writer      *kafka.Writer
+	emailTopic  string
+	smsTopic    string
+	emailConfig *EmailOTPConfig
+	smsConfig   *SMSOTPConfig
+}
+
+func NewOTPPublisher(brokers []string, emailTopic, smsTopic string, emailConfig *EmailOTPConfig, smsConfig *SMSOTPConfig) *OTPPublisher {
+	writer := &kafka.Writer{
+		Addr:     kafka.TCP(brokers...),
+		Balancer: &kafka.LeastBytes{},
+	}
+	return &OTPPublisher{
+		writer:      writer,
+		emailTopic:  emailTopic,
+		smsTopic:    smsTopic,
+		emailConfig: emailConfig,
+		smsConfig:   smsConfig,
+	}
+}
+
+// SMSOTPMessage represents the SMS OTP message format
+type SMSOTPMessage struct {
+	Type         string  `json:"type"`
+	MessageID    string  `json:"messageId"`
+	Timestamp    string  `json:"timestamp"`
+	Recipient    string  `json:"recipient"`
+	TemplateName string  `json:"templateName"`
+	Data         SMSData `json:"data"`
+}
+
+type SMSData struct {
+	OTP           string `json:"otp"`
+	ExpiryMinutes int    `json:"expiryMinutes"`
+}
+
+// EmailOTPMessage represents the Email OTP message format
+type EmailOTPMessage struct {
+	Type         string    `json:"type"`
+	MessageID    string    `json:"messageId"`
+	Timestamp    string    `json:"timestamp"`
+	Recipient    string    `json:"recipient"`
+	Subject      string    `json:"subject"`
+	FromName     string    `json:"fromName"`
+	FromEmail    string    `json:"fromEmail"`
+	TemplateName string    `json:"templateName"`
+	Data         EmailData `json:"data"`
+}
+
+type EmailData struct {
+	OTP           string `json:"otp"`
+	UserName      string `json:"userName,omitempty"`
+	CompanyName   string `json:"companyName"`
+	ExpiryMinutes int    `json:"expiryMinutes"`
+}
+
+// PublishSMSOTP publishes an SMS OTP message to Kafka
+func (p *OTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp string) error {
+	message := SMSOTPMessage{
+		Type:         "sms",
+		MessageID:    uuid.New().String(),
+		Timestamp:    time.Now().UTC().Format(time.RFC3339),
+		Recipient:    phone,
+		TemplateName: p.smsConfig.TemplateName,
+		Data: SMSData{
+			OTP:           otp,
+			ExpiryMinutes: p.smsConfig.ExpiryMinutes,
+		},
+	}
+
+	value, err := json.Marshal(message)
+	if err != nil {
+		return fmt.Errorf("failed to marshal SMS OTP message: %w", err)
+	}
+
+	msg := kafka.Message{
+		Topic: p.smsTopic,
+		Key:   []byte(phone),
+		Value: value,
+	}
+
+	if err := p.writer.WriteMessages(ctx, msg); err != nil {
+		return fmt.Errorf("failed to publish SMS OTP message: %w", err)
+	}
+
+	return nil
+}
+
+// PublishEmailOTP publishes an Email OTP message to Kafka
+func (p *OTPPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp string) error {
+	message := EmailOTPMessage{
+		Type:         "email",
+		MessageID:    uuid.New().String(),
+		Timestamp:    time.Now().UTC().Format(time.RFC3339),
+		Recipient:    email,
+		Subject:      p.emailConfig.Subject,
+		FromName:     p.emailConfig.FromName,
+		FromEmail:    p.emailConfig.FromEmail,
+		TemplateName: p.emailConfig.TemplateName,
+		Data: EmailData{
+			OTP:           otp,
+			UserName:      userName,
+			CompanyName:   p.emailConfig.CompanyName,
+			ExpiryMinutes: p.emailConfig.ExpiryMinutes,
+		},
+	}
+
+	value, err := json.Marshal(message)
+	if err != nil {
+		return fmt.Errorf("failed to marshal email OTP message: %w", err)
+	}
+
+	msg := kafka.Message{
+		Topic: p.emailTopic,
+		Key:   []byte(email),
+		Value: value,
+	}
+
+	if err := p.writer.WriteMessages(ctx, msg); err != nil {
+		return fmt.Errorf("failed to publish email OTP message: %w", err)
+	}
+
+	return nil
+}
+
+// Ping checks if Kafka brokers are reachable
+func (p *OTPPublisher) Ping(ctx context.Context) error {
+	conn, err := kafka.DialContext(ctx, "tcp", p.writer.Addr.String())
+	if err != nil {
+		return fmt.Errorf("failed to connect to Kafka: %w", err)
+	}
+	defer conn.Close()
+
+	_, err = conn.Brokers()
+	if err != nil {
+		return fmt.Errorf("failed to get Kafka brokers: %w", err)
+	}
+
+	return nil
+}
+
+// Close closes the Kafka writer
+func (p *OTPPublisher) Close() error {
+	return p.writer.Close()
+}

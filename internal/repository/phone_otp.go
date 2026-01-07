@@ -1,0 +1,143 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"vihi-user-service/internal/models"
+	"vihi-user-service/pkg/errutil"
+
+	"github.com/google/uuid"
+)
+
+type PhoneOTPRepository interface {
+	Create(ctx context.Context, otp *models.PhoneLoginOTP) error
+	GetByPhoneAndCode(ctx context.Context, phone, code string) (*models.PhoneLoginOTP, error)
+	GetRecentByPhone(ctx context.Context, phone string, within time.Duration) ([]*models.PhoneLoginOTP, error)
+	IncrementAttempts(ctx context.Context, id uuid.UUID) error
+	Verify(ctx context.Context, id uuid.UUID) error
+	DeleteExpired(ctx context.Context) error
+	DeleteByPhone(ctx context.Context, phone string) error
+}
+
+type phoneOTPRepository struct {
+	db *sql.DB
+}
+
+func NewPhoneOTPRepository(db *sql.DB) PhoneOTPRepository {
+	return &phoneOTPRepository{db: db}
+}
+
+func (r *phoneOTPRepository) Create(ctx context.Context, otp *models.PhoneLoginOTP) error {
+	query := `
+		INSERT INTO phone_login_otps (id, phone, code, attempts, expires_at)
+		VALUES ($1, $2, $3, $4, $5)
+	`
+	_, err := r.db.ExecContext(ctx, query,
+		otp.ID, otp.Phone, otp.Code, otp.Attempts, otp.ExpiresAt,
+	)
+	return err
+}
+
+func (r *phoneOTPRepository) GetByPhoneAndCode(ctx context.Context, phone, code string) (*models.PhoneLoginOTP, error) {
+	query := `
+		SELECT id, phone, code, attempts, expires_at, verified_at, created_at
+		FROM phone_login_otps
+		WHERE phone = $1 AND code = $2 AND expires_at > CURRENT_TIMESTAMP
+		ORDER BY created_at DESC
+		LIMIT 1
+	`
+	otp := &models.PhoneLoginOTP{}
+	var verifiedAt sql.NullTime
+	err := r.db.QueryRowContext(ctx, query, phone, code).Scan(
+		&otp.ID, &otp.Phone, &otp.Code, &otp.Attempts,
+		&otp.ExpiresAt, &verifiedAt, &otp.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errutil.ErrNotFound
+		}
+		return nil, err
+	}
+	if verifiedAt.Valid {
+		otp.VerifiedAt = &verifiedAt.Time
+	}
+	return otp, nil
+}
+
+func (r *phoneOTPRepository) GetRecentByPhone(ctx context.Context, phone string, within time.Duration) ([]*models.PhoneLoginOTP, error) {
+	query := `
+		SELECT id, phone, code, attempts, expires_at, verified_at, created_at
+		FROM phone_login_otps
+		WHERE phone = $1 AND created_at > $2
+		ORDER BY created_at DESC
+	`
+	since := time.Now().Add(-within)
+	rows, err := r.db.QueryContext(ctx, query, phone, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var otps []*models.PhoneLoginOTP
+	for rows.Next() {
+		otp := &models.PhoneLoginOTP{}
+		var verifiedAt sql.NullTime
+		err := rows.Scan(
+			&otp.ID, &otp.Phone, &otp.Code, &otp.Attempts,
+			&otp.ExpiresAt, &verifiedAt, &otp.CreatedAt,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if verifiedAt.Valid {
+			otp.VerifiedAt = &verifiedAt.Time
+		}
+		otps = append(otps, otp)
+	}
+	return otps, rows.Err()
+}
+
+func (r *phoneOTPRepository) IncrementAttempts(ctx context.Context, id uuid.UUID) error {
+	query := `
+		UPDATE phone_login_otps
+		SET attempts = attempts + 1
+		WHERE id = $1
+	`
+	_, err := r.db.ExecContext(ctx, query, id)
+	return err
+}
+
+func (r *phoneOTPRepository) Verify(ctx context.Context, id uuid.UUID) error {
+	query := `
+		UPDATE phone_login_otps
+		SET verified_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`
+	result, err := r.db.ExecContext(ctx, query, id)
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
+}
+
+func (r *phoneOTPRepository) DeleteExpired(ctx context.Context) error {
+	query := `DELETE FROM phone_login_otps WHERE expires_at < CURRENT_TIMESTAMP`
+	_, err := r.db.ExecContext(ctx, query)
+	return err
+}
+
+func (r *phoneOTPRepository) DeleteByPhone(ctx context.Context, phone string) error {
+	query := `DELETE FROM phone_login_otps WHERE phone = $1`
+	_, err := r.db.ExecContext(ctx, query, phone)
+	return err
+}

@@ -3,6 +3,7 @@ package errutil
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"connectrpc.com/connect"
 
@@ -97,6 +98,43 @@ func NewInvalidArgumentError(ctx context.Context, msg string, fieldDetails map[s
 	}
 
 	resErr := connect.NewError(connect.CodeInvalidArgument, errors.New(msg))
+	if d, detailErr := connect.NewErrorDetail(detail); detailErr == nil {
+		resErr.AddDetail(d)
+	}
+	return resErr
+}
+
+// NewRateLimitError creates a rate limit error with retry after information
+func NewRateLimitError(ctx context.Context, msg string, retryAfterSeconds int64) error {
+	traceID := contextutil.GetTraceID(ctx)
+
+	detail := &commonv1.Error{
+		Code:    commonv1.ErrorCode_ERROR_CODE_RATE_LIMIT_EXCEEDED.String(),
+		Message: msg,
+		TraceId: traceID,
+		Details: map[string]string{
+			"retry_after_seconds": fmt.Sprintf("%d", retryAfterSeconds),
+		},
+	}
+
+	resErr := connect.NewError(connect.CodeResourceExhausted, errors.New(msg))
+	if d, detailErr := connect.NewErrorDetail(detail); detailErr == nil {
+		resErr.AddDetail(d)
+	}
+	return resErr
+}
+
+// NewInternalError creates an internal error
+func NewInternalError(ctx context.Context, msg string) error {
+	traceID := contextutil.GetTraceID(ctx)
+
+	detail := &commonv1.Error{
+		Code:    commonv1.ErrorCode_ERROR_CODE_INTERNAL.String(),
+		Message: msg,
+		TraceId: traceID,
+	}
+
+	resErr := connect.NewError(connect.CodeInternal, errors.New(msg))
 	if d, detailErr := connect.NewErrorDetail(detail); detailErr == nil {
 		resErr.AddDetail(d)
 	}
