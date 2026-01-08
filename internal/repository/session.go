@@ -22,6 +22,7 @@ type SessionRepository interface {
 	DeleteExpired(ctx context.Context) error
 	Update(ctx context.Context, session *models.Session) error
 	DeleteOldestByUserID(ctx context.Context, userID uuid.UUID, keepCount int) error
+	DeleteAllByUserID(ctx context.Context, userID uuid.UUID, excludeSessionID *uuid.UUID) (int64, error)
 }
 
 type sessionRepository struct {
@@ -208,4 +209,25 @@ func (r *sessionRepository) Update(ctx context.Context, session *models.Session)
 		session.DeviceID, session.DeviceName, session.IPAddress, session.UserAgent,
 	)
 	return err
+}
+
+func (r *sessionRepository) DeleteAllByUserID(ctx context.Context, userID uuid.UUID, excludeSessionID *uuid.UUID) (int64, error) {
+	var query string
+	var result sql.Result
+	var err error
+
+	if excludeSessionID != nil {
+		query = `DELETE FROM sessions WHERE user_id = $1 AND id != $2`
+		result, err = r.db.ExecContext(ctx, query, userID, *excludeSessionID)
+	} else {
+		query = `DELETE FROM sessions WHERE user_id = $1`
+		result, err = r.db.ExecContext(ctx, query, userID)
+	}
+
+	if err != nil {
+		return 0, err
+	}
+
+	rows, _ := result.RowsAffected()
+	return rows, nil
 }

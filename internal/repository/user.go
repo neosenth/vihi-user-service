@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"vihi-user-service/internal/models"
 	"vihi-user-service/pkg/errutil"
@@ -24,6 +25,17 @@ type UserRepository interface {
 	Delete(ctx context.Context, id uuid.UUID) error
 	List(ctx context.Context, limit, offset int) ([]*models.User, error)
 	Count(ctx context.Context) (int64, error)
+	// New methods
+	Search(ctx context.Context, query string, limit, offset int) ([]*models.User, int64, error)
+	ExistsEmail(ctx context.Context, email string) (bool, error)
+	ExistsUsername(ctx context.Context, username string) (bool, error)
+	ExistsPhone(ctx context.Context, phone string) (bool, error)
+	GetByRole(ctx context.Context, role string, limit, offset int) ([]*models.User, int64, error)
+	Ban(ctx context.Context, userID, bannedBy uuid.UUID, reason string, until *time.Time) error
+	Unban(ctx context.Context, userID uuid.UUID) error
+	UnlinkGoogle(ctx context.Context, userID uuid.UUID) error
+	SetDeletionPending(ctx context.Context, userID uuid.UUID, scheduledAt time.Time) error
+	CancelDeletion(ctx context.Context, userID uuid.UUID) error
 }
 
 type userRepository struct {
@@ -383,4 +395,224 @@ func (r *userRepository) Count(ctx context.Context) (int64, error) {
 	var count int64
 	err := r.db.QueryRowContext(ctx, query).Scan(&count)
 	return count, err
+}
+
+func (r *userRepository) Search(ctx context.Context, searchQuery string, limit, offset int) ([]*models.User, int64, error) {
+	// Use ILIKE for case-insensitive search on username, first_name, last_name
+	searchPattern := "%" + searchQuery + "%"
+
+	countQuery := `
+		SELECT COUNT(*) FROM users 
+		WHERE username ILIKE $1 OR first_name ILIKE $1 OR last_name ILIKE $1
+	`
+	var total int64
+	if err := r.db.QueryRowContext(ctx, countQuery, searchPattern).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	query := `
+		SELECT id, username, email, phone, password_hash, role,
+		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
+		       auth_provider, google_id, last_username_change, username_change_count,
+		       created_at, updated_at
+		FROM users
+		WHERE username ILIKE $1 OR first_name ILIKE $1 OR last_name ILIKE $1
+		ORDER BY 
+			CASE WHEN username ILIKE $1 THEN 0 ELSE 1 END,
+			username
+		LIMIT $2 OFFSET $3
+	`
+	rows, err := r.db.QueryContext(ctx, query, searchPattern, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	var users []*models.User
+	for rows.Next() {
+		user := &models.User{}
+		var email, phone, passwordHash, avatarURL, bio, googleID sql.NullString
+		var firstName, lastName, gender, country sql.NullString
+		var dateOfBirth, lastUsernameChange sql.NullTime
+		err := rows.Scan(
+			&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
+			&avatarURL, &bio,
+			&firstName, &lastName, &gender, &dateOfBirth, &country,
+			&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
+			&user.CreatedAt, &user.UpdatedAt,
+		)
+		if err != nil {
+			return nil, 0, err
+		}
+		assignNullableStrings(user, email, phone, passwordHash, avatarURL, bio, googleID, firstName, lastName, gender, country)
+		if dateOfBirth.Valid {
+			user.DateOfBirth = &dateOfBirth.Time
+		}
+		if lastUsernameChange.Valid {
+			user.LastUsernameChange = &lastUsernameChange.Time
+		}
+		users = append(users, user)
+	}
+	return users, total, rows.Err()
+}
+
+func (r *userRepository) ExistsEmail(ctx context.Context, email string) (bool, error) {
+	query := `SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)`
+	var exists bool
+	err := r.db.QueryRowContext(ctx, query, email).Scan(&exists)
+	return exists, err
+}
+
+func (r *userRepository) ExistsUsername(ctx context.Context, username string) (bool, error) {
+	query := `SELECT EXISTS(SELECT 1 FROM users WHERE username = $1)`
+	var exists bool
+	err := r.db.QueryRowContext(ctx, query, username).Scan(&exists)
+	return exists, err
+}
+
+func (r *userRepository) ExistsPhone(ctx context.Context, phone string) (bool, error) {
+	query := `SELECT EXISTS(SELECT 1 FROM users WHERE phone = $1)`
+	var exists bool
+	err := r.db.QueryRowContext(ctx, query, phone).Scan(&exists)
+	return exists, err
+}
+
+func (r *userRepository) GetByRole(ctx context.Context, role string, limit, offset int) ([]*models.User, int64, error) {
+	countQuery := `SELECT COUNT(*) FROM users WHERE role = $1`
+	var total int64
+	if err := r.db.QueryRowContext(ctx, countQuery, role).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	query := `
+		SELECT id, username, email, phone, password_hash, role,
+		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
+		       auth_provider, google_id, last_username_change, username_change_count,
+		       created_at, updated_at
+		FROM users
+		WHERE role = $1
+		ORDER BY created_at DESC
+		LIMIT $2 OFFSET $3
+	`
+	rows, err := r.db.QueryContext(ctx, query, role, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	var users []*models.User
+	for rows.Next() {
+		user := &models.User{}
+		var email, phone, passwordHash, avatarURL, bio, googleID sql.NullString
+		var firstName, lastName, gender, country sql.NullString
+		var dateOfBirth, lastUsernameChange sql.NullTime
+		err := rows.Scan(
+			&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
+			&avatarURL, &bio,
+			&firstName, &lastName, &gender, &dateOfBirth, &country,
+			&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
+			&user.CreatedAt, &user.UpdatedAt,
+		)
+		if err != nil {
+			return nil, 0, err
+		}
+		assignNullableStrings(user, email, phone, passwordHash, avatarURL, bio, googleID, firstName, lastName, gender, country)
+		if dateOfBirth.Valid {
+			user.DateOfBirth = &dateOfBirth.Time
+		}
+		if lastUsernameChange.Valid {
+			user.LastUsernameChange = &lastUsernameChange.Time
+		}
+		users = append(users, user)
+	}
+	return users, total, rows.Err()
+}
+
+func (r *userRepository) Ban(ctx context.Context, userID, bannedBy uuid.UUID, reason string, until *time.Time) error {
+	query := `
+		UPDATE users
+		SET is_banned = TRUE, ban_reason = $2, banned_until = $3, 
+		    banned_at = CURRENT_TIMESTAMP, banned_by = $4, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`
+	result, err := r.db.ExecContext(ctx, query, userID, reason, until, bannedBy)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
+}
+
+func (r *userRepository) Unban(ctx context.Context, userID uuid.UUID) error {
+	query := `
+		UPDATE users
+		SET is_banned = FALSE, ban_reason = NULL, banned_until = NULL, 
+		    banned_at = NULL, banned_by = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`
+	result, err := r.db.ExecContext(ctx, query, userID)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
+}
+
+func (r *userRepository) UnlinkGoogle(ctx context.Context, userID uuid.UUID) error {
+	query := `
+		UPDATE users
+		SET google_id = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`
+	result, err := r.db.ExecContext(ctx, query, userID)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
+}
+
+func (r *userRepository) SetDeletionPending(ctx context.Context, userID uuid.UUID, scheduledAt time.Time) error {
+	query := `
+		UPDATE users
+		SET deletion_pending = TRUE, deletion_scheduled_at = $2, 
+		    deletion_requested_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`
+	result, err := r.db.ExecContext(ctx, query, userID, scheduledAt)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
+}
+
+func (r *userRepository) CancelDeletion(ctx context.Context, userID uuid.UUID) error {
+	query := `
+		UPDATE users
+		SET deletion_pending = FALSE, deletion_scheduled_at = NULL, 
+		    deletion_requested_at = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`
+	result, err := r.db.ExecContext(ctx, query, userID)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
 }

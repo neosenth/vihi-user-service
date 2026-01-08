@@ -50,8 +50,37 @@ type User struct {
 	GoogleID            *string    `db:"google_id"`
 	LastUsernameChange  *time.Time `db:"last_username_change"`
 	UsernameChangeCount int        `db:"username_change_count"`
-	CreatedAt           time.Time  `db:"created_at"`
-	UpdatedAt           time.Time  `db:"updated_at"`
+	// Ban fields
+	IsBanned    bool       `db:"is_banned"`
+	BannedUntil *time.Time `db:"banned_until"` // nil = permanent ban (if IsBanned)
+	BanReason   *string    `db:"ban_reason"`
+	BannedAt    *time.Time `db:"banned_at"`
+	BannedBy    *uuid.UUID `db:"banned_by"`
+	// Account deletion fields
+	DeletionPending     bool       `db:"deletion_pending"`
+	DeletionScheduledAt *time.Time `db:"deletion_scheduled_at"`
+	DeletionRequestedAt *time.Time `db:"deletion_requested_at"`
+	// Timestamps
+	CreatedAt time.Time `db:"created_at"`
+	UpdatedAt time.Time `db:"updated_at"`
+}
+
+// IsBannedNow checks if the user is currently banned (considering ban expiry)
+func (u *User) IsBannedNow() bool {
+	if !u.IsBanned {
+		return false
+	}
+	// If no expiry set, it's a permanent ban
+	if u.BannedUntil == nil {
+		return true
+	}
+	// Check if ban has expired
+	return time.Now().Before(*u.BannedUntil)
+}
+
+// HasGoogleLinked returns true if user has a Google account linked
+func (u *User) HasGoogleLinked() bool {
+	return u.GoogleID != nil && *u.GoogleID != ""
 }
 
 type Session struct {
@@ -72,6 +101,14 @@ type Follow struct {
 	FollowerID  uuid.UUID `db:"follower_id"`
 	FollowingID uuid.UUID `db:"following_id"`
 	CreatedAt   time.Time `db:"created_at"`
+}
+
+// UserBlock represents a user blocking another user
+type UserBlock struct {
+	ID        uuid.UUID `db:"id"`
+	BlockerID uuid.UUID `db:"blocker_id"`
+	BlockedID uuid.UUID `db:"blocked_id"`
+	CreatedAt time.Time `db:"created_at"`
 }
 
 // OTP represents a one-time password for various verification flows

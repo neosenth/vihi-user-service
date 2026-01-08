@@ -177,6 +177,16 @@ func Load() *Config {
 			Limit:  getEnvAsInt("RL_VERIFY_PHONE_OTP_LIMIT", 5),
 			Window: getEnvAsDuration("RL_VERIFY_PHONE_OTP_WINDOW", 15*time.Minute),
 		},
+		"/user.v1.UserService/CheckUsernameAvailability": {
+			// 20 checks per 10 minutes - prevents bulk enumeration while allowing normal use
+			Limit:  getEnvAsInt("RL_CHECK_USERNAME_LIMIT", 20),
+			Window: getEnvAsDuration("RL_CHECK_USERNAME_WINDOW", 10*time.Minute),
+		},
+		"/user.v1.UserService/GetUserByUsername": {
+			// 30 lookups per 10 minutes - allows browsing but limits scraping
+			Limit:  getEnvAsInt("RL_GET_USER_BY_USERNAME_LIMIT", 30),
+			Window: getEnvAsDuration("RL_GET_USER_BY_USERNAME_WINDOW", 10*time.Minute),
+		},
 	}
 
 	// Initialize Public Endpoints (no authentication required)
@@ -197,17 +207,37 @@ func Load() *Config {
 		"/user.v1.UserService/GoogleAuth":         true,
 		"/user.v1.UserService/GetGoogleAuthURL":   true,
 		"/user.v1.UserService/GoogleAuthCallback": true,
+
+		// Forgot Password (user not logged in)
+		"/user.v1.UserService/InitiateForgotPassword": true,
+		"/user.v1.UserService/ConfirmForgotPassword":  true,
+
+		// Username availability - acceptable since usernames are public in social apps
+		// Rate limited to prevent bulk enumeration
+		"/user.v1.UserService/CheckUsernameAvailability": true,
+
+		// NOTE: Email/Phone availability checks are NOT public (security risk)
+		// They can be used for user enumeration and targeted attacks
+		// Use authenticated endpoints instead: InitiateSetEmail/InitiateSetPhone
+
+		// Public profile lookup by username (usernames are public)
+		"/user.v1.UserService/GetUserByUsername": true,
 	}
 
 	// Initialize Admin Endpoints (require specific roles)
 	// Value is a list of roles that can access the endpoint
 	cfg.AdminEndpoints = map[string][]string{
 		// User management - admin and super_admin only
-		"/user.v1.UserService/ListUsers":  {"admin", "super_admin"},
-		"/user.v1.UserService/DeleteUser": {"admin", "super_admin"},
+		"/user.v1.UserService/ListUsers":      {"admin", "super_admin"},
+		"/user.v1.UserService/DeleteUser":     {"admin", "super_admin"},
+		"/user.v1.UserService/GetUsersByRole": {"admin", "super_admin"},
 
-		// Session management for other users - admin only can view/revoke other users' sessions
-		// Note: Users can still manage their own sessions via the normal auth flow
+		// Role management - super_admin only (admins cannot change roles)
+		"/user.v1.UserService/UpdateUserRole": {"super_admin"},
+
+		// Ban management - admin and super_admin
+		"/user.v1.UserService/BanUser":   {"admin", "super_admin"},
+		"/user.v1.UserService/UnbanUser": {"admin", "super_admin"},
 	}
 
 	return cfg

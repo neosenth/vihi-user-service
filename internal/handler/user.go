@@ -885,6 +885,18 @@ func toProtoUser(u *models.User) *userv1.User {
 		role = userv1.UserRole_USER_ROLE_USER
 	}
 
+	// Ban status
+	var bannedUntil int64
+	if u.BannedUntil != nil {
+		bannedUntil = u.BannedUntil.Unix()
+	}
+
+	// Deletion status
+	var deletionScheduledAt int64
+	if u.DeletionScheduledAt != nil {
+		deletionScheduledAt = u.DeletionScheduledAt.Unix()
+	}
+
 	p := &userv1.User{
 		Id:                   u.ID.String(),
 		Username:             u.Username,
@@ -902,6 +914,12 @@ func toProtoUser(u *models.User) *userv1.User {
 		NextUsernameChangeAt: nextChangeAt,
 		HasPassword:          u.PasswordHash != nil && *u.PasswordHash != "",
 		Role:                 role,
+		IsBanned:             u.IsBannedNow(),
+		BannedUntil:          bannedUntil,
+		BanReason:            getStringValue(u.BanReason),
+		HasGoogleLinked:      u.HasGoogleLinked(),
+		DeletionPending:      u.DeletionPending,
+		DeletionScheduledAt:  deletionScheduledAt,
 		CreatedAt:            u.CreatedAt.Unix(),
 		UpdatedAt:            u.UpdatedAt.Unix(),
 	}
@@ -927,4 +945,480 @@ func canChangeUsername(user *models.User) bool {
 		return true
 	}
 	return time.Since(*user.LastUsernameChange) >= 30*24*time.Hour
+}
+
+// ============================================================================
+// NEW API HANDLERS
+// ============================================================================
+
+// Forgot Password Flow
+
+func (h *UserHandler) InitiateForgotPassword(ctx context.Context, req *connect.Request[userv1.InitiateForgotPasswordRequest]) (*connect.Response[userv1.InitiateForgotPasswordResponse], error) {
+	if req.Msg.Identifier == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "identifier is required", map[string]string{"identifier": "required"})
+	}
+
+	maskedRecipient, retryAfter, err := h.service.InitiateForgotPassword(ctx, req.Msg.Identifier)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.InitiateForgotPasswordResponse{
+		Success:           true,
+		Message:           "If an account exists with this identifier, an OTP has been sent",
+		RetryAfterSeconds: retryAfter,
+		MaskedRecipient:   maskedRecipient,
+	}), nil
+}
+
+func (h *UserHandler) ConfirmForgotPassword(ctx context.Context, req *connect.Request[userv1.ConfirmForgotPasswordRequest]) (*connect.Response[userv1.ConfirmForgotPasswordResponse], error) {
+	if req.Msg.Identifier == "" || req.Msg.Code == "" || req.Msg.NewPassword == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "identifier, code, and new_password are required", nil)
+	}
+
+	if err := h.service.ConfirmForgotPassword(ctx, req.Msg.Identifier, req.Msg.Code, req.Msg.NewPassword); err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.ConfirmForgotPasswordResponse{
+		Success: true,
+		Message: "Password has been reset successfully",
+	}), nil
+}
+
+// GetMe - Get current authenticated user
+
+func (h *UserHandler) GetMe(ctx context.Context, req *connect.Request[userv1.GetMeRequest]) (*connect.Response[userv1.GetMeResponse], error) {
+	userID := middleware.GetUserIDFromContext(ctx)
+	if userID == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "user not authenticated", nil)
+	}
+
+	id, err := uuid.Parse(userID)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	user, err := h.service.GetMe(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.GetMeResponse{
+		User: toProtoUser(user),
+	}), nil
+}
+
+// GetUserByUsername
+
+func (h *UserHandler) GetUserByUsername(ctx context.Context, req *connect.Request[userv1.GetUserByUsernameRequest]) (*connect.Response[userv1.GetUserByUsernameResponse], error) {
+	if req.Msg.Username == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "username is required", nil)
+	}
+
+	user, err := h.service.GetUserByUsername(ctx, req.Msg.Username)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.GetUserByUsernameResponse{
+		User: toProtoUser(user),
+	}), nil
+}
+
+// SearchUsers
+
+func (h *UserHandler) SearchUsers(ctx context.Context, req *connect.Request[userv1.SearchUsersRequest]) (*connect.Response[userv1.SearchUsersResponse], error) {
+	if req.Msg.Query == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "query is required", nil)
+	}
+
+	page := int32(1)
+	pageSize := int32(h.config.DefaultPageSize)
+	if req.Msg.Pagination != nil {
+		if req.Msg.Pagination.Page > 0 {
+			page = req.Msg.Pagination.Page
+		}
+		if req.Msg.Pagination.PageSize > 0 {
+			pageSize = req.Msg.Pagination.PageSize
+		}
+	}
+	if pageSize > int32(h.config.MaxPageSize) {
+		pageSize = int32(h.config.MaxPageSize)
+	}
+
+	offset := (page - 1) * pageSize
+	users, total, err := h.service.SearchUsers(ctx, req.Msg.Query, int(pageSize), int(offset))
+	if err != nil {
+		return nil, err
+	}
+
+	protoUsers := make([]*userv1.User, len(users))
+	for i, u := range users {
+		protoUsers[i] = toProtoUser(u)
+	}
+
+	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
+
+	return connect.NewResponse(&userv1.SearchUsersResponse{
+		Users: protoUsers,
+		Pagination: &commonv1.PaginationResponse{
+			CurrentPage: page,
+			PageSize:    pageSize,
+			TotalItems:  int32(total),
+			TotalPages:  totalPages,
+		},
+	}), nil
+}
+
+// Availability Checks
+
+func (h *UserHandler) CheckUsernameAvailability(ctx context.Context, req *connect.Request[userv1.CheckUsernameAvailabilityRequest]) (*connect.Response[userv1.CheckUsernameAvailabilityResponse], error) {
+	available, message, err := h.service.CheckUsernameAvailability(ctx, req.Msg.Username)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.CheckUsernameAvailabilityResponse{
+		Available: available,
+		Message:   message,
+	}), nil
+}
+
+func (h *UserHandler) CheckEmailAvailability(ctx context.Context, req *connect.Request[userv1.CheckEmailAvailabilityRequest]) (*connect.Response[userv1.CheckEmailAvailabilityResponse], error) {
+	available, message, err := h.service.CheckEmailAvailability(ctx, req.Msg.Email)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.CheckEmailAvailabilityResponse{
+		Available: available,
+		Message:   message,
+	}), nil
+}
+
+func (h *UserHandler) CheckPhoneAvailability(ctx context.Context, req *connect.Request[userv1.CheckPhoneAvailabilityRequest]) (*connect.Response[userv1.CheckPhoneAvailabilityResponse], error) {
+	available, message, err := h.service.CheckPhoneAvailability(ctx, req.Msg.Phone)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.CheckPhoneAvailabilityResponse{
+		Available: available,
+		Message:   message,
+	}), nil
+}
+
+// RevokeAllSessions
+
+func (h *UserHandler) RevokeAllSessions(ctx context.Context, req *connect.Request[userv1.RevokeAllSessionsRequest]) (*connect.Response[userv1.RevokeAllSessionsResponse], error) {
+	id, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	// Get current session ID if excluding current
+	var currentSessionID *uuid.UUID
+	// Note: In a real implementation, you'd extract this from the current token/session
+
+	count, err := h.service.RevokeAllSessions(ctx, id, req.Msg.ExcludeCurrent, currentSessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.RevokeAllSessionsResponse{
+		Success:         true,
+		SessionsRevoked: int32(count),
+	}), nil
+}
+
+// Block/Unblock Users
+
+func (h *UserHandler) BlockUser(ctx context.Context, req *connect.Request[userv1.BlockUserRequest]) (*connect.Response[userv1.BlockUserResponse], error) {
+	blockerID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	blockedID, err := uuid.Parse(req.Msg.BlockedId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid blocked id", nil)
+	}
+
+	if err := h.service.BlockUser(ctx, blockerID, blockedID); err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.BlockUserResponse{
+		Success: true,
+	}), nil
+}
+
+func (h *UserHandler) UnblockUser(ctx context.Context, req *connect.Request[userv1.UnblockUserRequest]) (*connect.Response[userv1.UnblockUserResponse], error) {
+	blockerID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	blockedID, err := uuid.Parse(req.Msg.BlockedId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid blocked id", nil)
+	}
+
+	if err := h.service.UnblockUser(ctx, blockerID, blockedID); err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.UnblockUserResponse{
+		Success: true,
+	}), nil
+}
+
+func (h *UserHandler) GetBlockedUsers(ctx context.Context, req *connect.Request[userv1.GetBlockedUsersRequest]) (*connect.Response[userv1.GetBlockedUsersResponse], error) {
+	id, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	page := int32(1)
+	pageSize := int32(h.config.DefaultPageSize)
+	if req.Msg.Pagination != nil {
+		if req.Msg.Pagination.Page > 0 {
+			page = req.Msg.Pagination.Page
+		}
+		if req.Msg.Pagination.PageSize > 0 {
+			pageSize = req.Msg.Pagination.PageSize
+		}
+	}
+	if pageSize > int32(h.config.MaxPageSize) {
+		pageSize = int32(h.config.MaxPageSize)
+	}
+
+	offset := (page - 1) * pageSize
+	users, total, err := h.service.GetBlockedUsers(ctx, id, int(pageSize), int(offset))
+	if err != nil {
+		return nil, err
+	}
+
+	protoUsers := make([]*userv1.User, len(users))
+	for i, u := range users {
+		protoUsers[i] = toProtoUser(u)
+	}
+
+	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
+
+	return connect.NewResponse(&userv1.GetBlockedUsersResponse{
+		BlockedUsers: protoUsers,
+		Pagination: &commonv1.PaginationResponse{
+			CurrentPage: page,
+			PageSize:    pageSize,
+			TotalItems:  int32(total),
+			TotalPages:  totalPages,
+		},
+	}), nil
+}
+
+// Admin Operations
+
+func (h *UserHandler) UpdateUserRole(ctx context.Context, req *connect.Request[userv1.UpdateUserRoleRequest]) (*connect.Response[userv1.UpdateUserRoleResponse], error) {
+	id, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	// Convert proto role to string
+	var roleStr string
+	switch req.Msg.NewRole {
+	case userv1.UserRole_USER_ROLE_USER:
+		roleStr = models.RoleUser
+	case userv1.UserRole_USER_ROLE_ADMIN:
+		roleStr = models.RoleAdmin
+	default:
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid role", nil)
+	}
+
+	user, err := h.service.UpdateUserRole(ctx, id, roleStr)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.UpdateUserRoleResponse{
+		Success: true,
+		User:    toProtoUser(user),
+	}), nil
+}
+
+func (h *UserHandler) BanUser(ctx context.Context, req *connect.Request[userv1.BanUserRequest]) (*connect.Response[userv1.BanUserResponse], error) {
+	targetID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	// Get admin ID from context
+	adminIDStr := middleware.GetUserIDFromContext(ctx)
+	adminID, err := uuid.Parse(adminIDStr)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid admin id", nil)
+	}
+
+	var banUntil *time.Time
+	if req.Msg.BanUntil > 0 {
+		t := time.Unix(req.Msg.BanUntil, 0)
+		banUntil = &t
+	}
+
+	user, err := h.service.BanUser(ctx, targetID, adminID, req.Msg.Reason, banUntil)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.BanUserResponse{
+		Success: true,
+		User:    toProtoUser(user),
+	}), nil
+}
+
+func (h *UserHandler) UnbanUser(ctx context.Context, req *connect.Request[userv1.UnbanUserRequest]) (*connect.Response[userv1.UnbanUserResponse], error) {
+	id, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	user, err := h.service.UnbanUser(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.UnbanUserResponse{
+		Success: true,
+		User:    toProtoUser(user),
+	}), nil
+}
+
+func (h *UserHandler) GetUsersByRole(ctx context.Context, req *connect.Request[userv1.GetUsersByRoleRequest]) (*connect.Response[userv1.GetUsersByRoleResponse], error) {
+	var roleStr string
+	switch req.Msg.Role {
+	case userv1.UserRole_USER_ROLE_USER:
+		roleStr = models.RoleUser
+	case userv1.UserRole_USER_ROLE_ADMIN:
+		roleStr = models.RoleAdmin
+	case userv1.UserRole_USER_ROLE_SUPER_ADMIN:
+		roleStr = models.RoleSuperAdmin
+	default:
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid role", nil)
+	}
+
+	page := int32(1)
+	pageSize := int32(h.config.DefaultPageSize)
+	if req.Msg.Pagination != nil {
+		if req.Msg.Pagination.Page > 0 {
+			page = req.Msg.Pagination.Page
+		}
+		if req.Msg.Pagination.PageSize > 0 {
+			pageSize = req.Msg.Pagination.PageSize
+		}
+	}
+	if pageSize > int32(h.config.MaxPageSize) {
+		pageSize = int32(h.config.MaxPageSize)
+	}
+
+	offset := (page - 1) * pageSize
+	users, total, err := h.service.GetUsersByRole(ctx, roleStr, int(pageSize), int(offset))
+	if err != nil {
+		return nil, err
+	}
+
+	protoUsers := make([]*userv1.User, len(users))
+	for i, u := range users {
+		protoUsers[i] = toProtoUser(u)
+	}
+
+	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
+
+	return connect.NewResponse(&userv1.GetUsersByRoleResponse{
+		Users: protoUsers,
+		Pagination: &commonv1.PaginationResponse{
+			CurrentPage: page,
+			PageSize:    pageSize,
+			TotalItems:  int32(total),
+			TotalPages:  totalPages,
+		},
+	}), nil
+}
+
+// Account Management
+
+func (h *UserHandler) UnlinkGoogleAccount(ctx context.Context, req *connect.Request[userv1.UnlinkGoogleAccountRequest]) (*connect.Response[userv1.UnlinkGoogleAccountResponse], error) {
+	id, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	user, err := h.service.UnlinkGoogleAccount(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.UnlinkGoogleAccountResponse{
+		Success: true,
+		User:    toProtoUser(user),
+	}), nil
+}
+
+func (h *UserHandler) RequestAccountDeletion(ctx context.Context, req *connect.Request[userv1.RequestAccountDeletionRequest]) (*connect.Response[userv1.RequestAccountDeletionResponse], error) {
+	id, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	channel := "email"
+	if req.Msg.Channel == userv1.OTPChannel_OTP_CHANNEL_SMS {
+		channel = "sms"
+	}
+
+	maskedRecipient, retryAfter, err := h.service.RequestAccountDeletion(ctx, id, channel)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.RequestAccountDeletionResponse{
+		Success:           true,
+		Message:           "Verification code sent",
+		RetryAfterSeconds: retryAfter,
+		MaskedRecipient:   maskedRecipient,
+	}), nil
+}
+
+func (h *UserHandler) ConfirmAccountDeletion(ctx context.Context, req *connect.Request[userv1.ConfirmAccountDeletionRequest]) (*connect.Response[userv1.ConfirmAccountDeletionResponse], error) {
+	id, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	deletionTime, err := h.service.ConfirmAccountDeletion(ctx, id, req.Msg.Code)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.ConfirmAccountDeletionResponse{
+		Success:             true,
+		Message:             "Account deletion scheduled",
+		DeletionScheduledAt: deletionTime.Unix(),
+	}), nil
+}
+
+func (h *UserHandler) CancelAccountDeletion(ctx context.Context, req *connect.Request[userv1.CancelAccountDeletionRequest]) (*connect.Response[userv1.CancelAccountDeletionResponse], error) {
+	id, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+	}
+
+	if err := h.service.CancelAccountDeletion(ctx, id); err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.CancelAccountDeletionResponse{
+		Success: true,
+		Message: "Account deletion cancelled",
+	}), nil
 }

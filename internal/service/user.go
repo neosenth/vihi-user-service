@@ -14,7 +14,7 @@ import (
 	kafkapkg "vihi-user-service/pkg/kafka"
 	"vihi-user-service/pkg/otp"
 	"vihi-user-service/pkg/password"
-	"vihi-user-service/pkg/username"
+	usernamepkg "vihi-user-service/pkg/username"
 
 	"github.com/google/uuid"
 )
@@ -25,6 +25,7 @@ type UserService struct {
 	followRepo     repository.FollowRepository
 	otpRepo        repository.OTPRepository
 	phoneOTPRepo   repository.PhoneOTPRepository
+	blockRepo      repository.BlockRepository
 	jwtManager     *auth.JWTManager
 	googleOAuth    *google.GoogleOAuth
 	kafkaPublisher *kafkapkg.OTPPublisher
@@ -37,6 +38,7 @@ func NewUserService(
 	followRepo repository.FollowRepository,
 	otpRepo repository.OTPRepository,
 	phoneOTPRepo repository.PhoneOTPRepository,
+	blockRepo repository.BlockRepository,
 	jwtManager *auth.JWTManager,
 	googleOAuth *google.GoogleOAuth,
 	kafkaPublisher *kafkapkg.OTPPublisher,
@@ -48,6 +50,7 @@ func NewUserService(
 		followRepo:     followRepo,
 		otpRepo:        otpRepo,
 		phoneOTPRepo:   phoneOTPRepo,
+		blockRepo:      blockRepo,
 		jwtManager:     jwtManager,
 		googleOAuth:    googleOAuth,
 		kafkaPublisher: kafkaPublisher,
@@ -562,7 +565,7 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 func (s *UserService) generateUniqueUsername(ctx context.Context) (string, error) {
 	maxAttempts := 10
 	for i := 0; i < maxAttempts; i++ {
-		username, err := username.GenerateRandomUsername()
+		username, err := usernamepkg.GenerateRandomUsername()
 		if err != nil {
 			return "", err
 		}
@@ -1490,4 +1493,477 @@ func (s *UserService) getMetadataValue(metadata, key string) string {
 		return ""
 	}
 	return metadata[startIdx : startIdx+endIdx]
+}
+
+// ============================================================================
+// NEW API IMPLEMENTATIONS
+// ============================================================================
+
+// Forgot Password Flow
+
+func (s *UserService) InitiateForgotPassword(ctx context.Context, identifier string) (string, int64, error) {
+	// Try to find user by email first, then phone
+	var user *models.User
+	var channel string
+	var err error
+
+	// Check if identifier looks like email or phone
+	if strings.Contains(identifier, "@") {
+		user, err = s.userRepo.GetByEmail(ctx, identifier)
+		channel = "email"
+	} else {
+		user, err = s.userRepo.GetByPhone(ctx, identifier)
+		channel = "sms"
+	}
+
+	if err != nil {
+		// Don't reveal if user exists - return generic success
+		return maskContact(identifier), 0, nil
+	}
+
+	// Check if user has a password (can't reset if no password set)
+	if user.PasswordHash == nil {
+		return maskContact(identifier), 0, nil
+	}
+
+	// Check for existing OTP and cooldown
+	lastOTP, _ := s.otpRepo.GetLatestByUserAndType(ctx, user.ID, "password_reset")
+	if lastOTP != nil {
+		// Check cooldown
+		cooldownRemaining := time.Until(lastOTP.LastSentAt.Add(s.config.OTPCooldown))
+		if cooldownRemaining > 0 {
+			return maskContact(identifier), int64(cooldownRemaining.Seconds()), nil
+		}
+	}
+
+	// Generate OTP
+	code, _ := otp.GenerateNumericOTP(6)
+	expiresAt := time.Now().Add(s.config.OTPExpiry)
+
+	// Create or update OTP
+	otpRecord := &models.OTP{
+		ID:         uuid.New(),
+		UserID:     user.ID,
+		Code:       code,
+		Type:       "password_reset",
+		Channel:    channel,
+		ExpiresAt:  expiresAt,
+		LastSentAt: time.Now(),
+		CreatedAt:  time.Now(),
+	}
+
+	if err := s.otpRepo.Create(ctx, otpRecord); err != nil {
+		return "", 0, err
+	}
+
+	// Send OTP
+	if channel == "email" && user.Email != nil {
+		userName := user.Username
+		if user.FirstName != nil {
+			userName = *user.FirstName
+		}
+		s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, userName, code,
+			s.config.EmailOTPPasswordChangeTemplate, s.config.EmailOTPPasswordChangeSubject)
+	} else if channel == "sms" && user.Phone != nil {
+		s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.SMSOTPPasswordChangeTemplate)
+	}
+
+	return maskContact(identifier), 0, nil
+}
+
+func (s *UserService) ConfirmForgotPassword(ctx context.Context, identifier, code, newPassword string) error {
+	// Find user
+	var user *models.User
+	var err error
+
+	if strings.Contains(identifier, "@") {
+		user, err = s.userRepo.GetByEmail(ctx, identifier)
+	} else {
+		user, err = s.userRepo.GetByPhone(ctx, identifier)
+	}
+
+	if err != nil {
+		return errutil.ErrInvalidArgument
+	}
+
+	// Verify OTP
+	otpRecord, err := s.otpRepo.GetByCode(ctx, user.ID, code, "password_reset")
+	if err != nil {
+		return errutil.ErrInvalidArgument
+	}
+
+	if otpRecord.VerifiedAt != nil {
+		return errutil.ErrInvalidArgument
+	}
+
+	if time.Now().After(otpRecord.ExpiresAt) {
+		return errutil.ErrInvalidArgument
+	}
+
+	// Validate new password
+	if len(newPassword) < 8 {
+		return errutil.ErrInvalidArgument
+	}
+
+	// Hash new password
+	passwordHash, err := password.Hash(newPassword)
+	if err != nil {
+		return err
+	}
+
+	// Update password
+	if err := s.userRepo.UpdatePassword(ctx, user.ID, passwordHash); err != nil {
+		return err
+	}
+
+	// Mark OTP as verified
+	s.otpRepo.Verify(ctx, otpRecord.ID)
+
+	// Optionally revoke all sessions for security
+	s.sessionRepo.DeleteAllByUserID(ctx, user.ID, nil)
+
+	return nil
+}
+
+// GetMe returns the current authenticated user
+func (s *UserService) GetMe(ctx context.Context, userID uuid.UUID) (*models.User, error) {
+	return s.userRepo.GetByID(ctx, userID)
+}
+
+// GetUserByUsername returns a user by username
+func (s *UserService) GetUserByUsername(ctx context.Context, usernameStr string) (*models.User, error) {
+	return s.userRepo.GetByUsername(ctx, usernameStr)
+}
+
+// SearchUsers searches for users by query string
+func (s *UserService) SearchUsers(ctx context.Context, query string, limit, offset int) ([]*models.User, int64, error) {
+	if len(query) < 2 {
+		return nil, 0, errutil.ErrInvalidArgument
+	}
+	return s.userRepo.Search(ctx, query, limit, offset)
+}
+
+// Availability Checks
+
+func (s *UserService) CheckUsernameAvailability(ctx context.Context, usernameStr string) (bool, string, error) {
+	// Validate format first (simple validation)
+	if len(usernameStr) < 3 || len(usernameStr) > 30 {
+		return false, "username must be between 3 and 30 characters", nil
+	}
+
+	// Check for valid characters (alphanumeric, underscore, dot)
+	for _, c := range usernameStr {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.') {
+			return false, "username can only contain letters, numbers, underscores, and dots", nil
+		}
+	}
+
+	exists, err := s.userRepo.ExistsUsername(ctx, usernameStr)
+	if err != nil {
+		return false, "", err
+	}
+
+	if exists {
+		return false, "username already taken", nil
+	}
+
+	return true, "available", nil
+}
+
+func (s *UserService) CheckEmailAvailability(ctx context.Context, email string) (bool, string, error) {
+	// Basic email validation
+	if !strings.Contains(email, "@") || !strings.Contains(email, ".") {
+		return false, "invalid email format", nil
+	}
+
+	exists, err := s.userRepo.ExistsEmail(ctx, email)
+	if err != nil {
+		return false, "", err
+	}
+
+	if exists {
+		return false, "email already in use", nil
+	}
+
+	return true, "available", nil
+}
+
+func (s *UserService) CheckPhoneAvailability(ctx context.Context, phone string) (bool, string, error) {
+	// Basic phone validation
+	if len(phone) < 10 {
+		return false, "invalid phone format", nil
+	}
+
+	exists, err := s.userRepo.ExistsPhone(ctx, phone)
+	if err != nil {
+		return false, "", err
+	}
+
+	if exists {
+		return false, "phone already in use", nil
+	}
+
+	return true, "available", nil
+}
+
+// Session Management
+
+func (s *UserService) RevokeAllSessions(ctx context.Context, userID uuid.UUID, excludeCurrent bool, currentSessionID *uuid.UUID) (int64, error) {
+	var excludeID *uuid.UUID
+	if excludeCurrent && currentSessionID != nil {
+		excludeID = currentSessionID
+	}
+	return s.sessionRepo.DeleteAllByUserID(ctx, userID, excludeID)
+}
+
+// Block/Unblock Users
+
+func (s *UserService) BlockUser(ctx context.Context, blockerID, blockedID uuid.UUID) error {
+	// Can't block yourself
+	if blockerID == blockedID {
+		return errutil.ErrInvalidArgument
+	}
+
+	// Check if user exists
+	_, err := s.userRepo.GetByID(ctx, blockedID)
+	if err != nil {
+		return err
+	}
+
+	// Create block
+	if err := s.blockRepo.Create(ctx, blockerID, blockedID); err != nil {
+		return err
+	}
+
+	// Also unfollow if following
+	s.followRepo.Delete(ctx, blockerID, blockedID)
+	s.followRepo.Delete(ctx, blockedID, blockerID)
+
+	return nil
+}
+
+func (s *UserService) UnblockUser(ctx context.Context, blockerID, blockedID uuid.UUID) error {
+	return s.blockRepo.Delete(ctx, blockerID, blockedID)
+}
+
+func (s *UserService) GetBlockedUsers(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, int64, error) {
+	users, err := s.blockRepo.GetBlockedUsers(ctx, userID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	count, err := s.blockRepo.CountBlocked(ctx, userID)
+	return users, count, err
+}
+
+func (s *UserService) IsBlocked(ctx context.Context, blockerID, blockedID uuid.UUID) (bool, error) {
+	return s.blockRepo.IsBlocked(ctx, blockerID, blockedID)
+}
+
+// Admin Operations
+
+func (s *UserService) UpdateUserRole(ctx context.Context, targetUserID uuid.UUID, newRole string) (*models.User, error) {
+	if !models.IsValidRole(newRole) {
+		return nil, errutil.ErrInvalidArgument
+	}
+
+	// Can't promote to super_admin via API
+	if newRole == models.RoleSuperAdmin {
+		return nil, errutil.ErrPermissionDenied
+	}
+
+	if err := s.userRepo.UpdateRole(ctx, targetUserID, newRole); err != nil {
+		return nil, err
+	}
+
+	return s.userRepo.GetByID(ctx, targetUserID)
+}
+
+func (s *UserService) BanUser(ctx context.Context, targetUserID, bannedBy uuid.UUID, reason string, until *time.Time) (*models.User, error) {
+	// Get target user
+	targetUser, err := s.userRepo.GetByID(ctx, targetUserID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Can't ban admins or super_admins
+	if targetUser.Role == models.RoleAdmin || targetUser.Role == models.RoleSuperAdmin {
+		return nil, errutil.ErrPermissionDenied
+	}
+
+	if err := s.userRepo.Ban(ctx, targetUserID, bannedBy, reason, until); err != nil {
+		return nil, err
+	}
+
+	// Revoke all sessions
+	s.sessionRepo.DeleteAllByUserID(ctx, targetUserID, nil)
+
+	return s.userRepo.GetByID(ctx, targetUserID)
+}
+
+func (s *UserService) UnbanUser(ctx context.Context, targetUserID uuid.UUID) (*models.User, error) {
+	if err := s.userRepo.Unban(ctx, targetUserID); err != nil {
+		return nil, err
+	}
+	return s.userRepo.GetByID(ctx, targetUserID)
+}
+
+func (s *UserService) GetUsersByRole(ctx context.Context, role string, limit, offset int) ([]*models.User, int64, error) {
+	if !models.IsValidRole(role) {
+		return nil, 0, errutil.ErrInvalidArgument
+	}
+	return s.userRepo.GetByRole(ctx, role, limit, offset)
+}
+
+// Account Management
+
+func (s *UserService) UnlinkGoogleAccount(ctx context.Context, userID uuid.UUID) (*models.User, error) {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Check if user has Google linked
+	if user.GoogleID == nil {
+		return nil, errutil.ErrInvalidArgument
+	}
+
+	// Make sure user has another way to login (email+password or phone)
+	hasPassword := user.PasswordHash != nil && *user.PasswordHash != ""
+	hasPhone := user.Phone != nil && *user.Phone != ""
+
+	if !hasPassword && !hasPhone {
+		return nil, errutil.ErrInvalidArgument // Can't unlink if no other auth method
+	}
+
+	if err := s.userRepo.UnlinkGoogle(ctx, userID); err != nil {
+		return nil, err
+	}
+
+	return s.userRepo.GetByID(ctx, userID)
+}
+
+func (s *UserService) RequestAccountDeletion(ctx context.Context, userID uuid.UUID, channel string) (string, int64, error) {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return "", 0, err
+	}
+
+	// Check if deletion already pending
+	if user.DeletionPending {
+		return "", 0, errutil.ErrAlreadyExists
+	}
+
+	// Determine contact for OTP
+	var contact string
+	if channel == "email" && user.Email != nil {
+		contact = *user.Email
+	} else if channel == "sms" && user.Phone != nil {
+		contact = *user.Phone
+	} else {
+		return "", 0, errutil.ErrInvalidArgument
+	}
+
+	// Check for existing OTP and cooldown
+	lastOTP, _ := s.otpRepo.GetLatestByUserAndType(ctx, user.ID, "account_deletion")
+	if lastOTP != nil {
+		cooldownRemaining := time.Until(lastOTP.LastSentAt.Add(s.config.OTPCooldown))
+		if cooldownRemaining > 0 {
+			return maskContact(contact), int64(cooldownRemaining.Seconds()), nil
+		}
+	}
+
+	// Generate OTP
+	code, _ := otp.GenerateNumericOTP(6)
+	expiresAt := time.Now().Add(s.config.OTPExpiry)
+
+	otpRecord := &models.OTP{
+		ID:         uuid.New(),
+		UserID:     user.ID,
+		Code:       code,
+		Type:       "account_deletion",
+		Channel:    channel,
+		ExpiresAt:  expiresAt,
+		LastSentAt: time.Now(),
+		CreatedAt:  time.Now(),
+	}
+
+	if err := s.otpRepo.Create(ctx, otpRecord); err != nil {
+		return "", 0, err
+	}
+
+	// Send OTP
+	if channel == "email" {
+		userName := user.Username
+		if user.FirstName != nil {
+			userName = *user.FirstName
+		}
+		s.kafkaPublisher.PublishEmailOTP(ctx, contact, userName, code,
+			s.config.EmailOTPVerificationTemplate, "Account Deletion Verification")
+	} else {
+		s.kafkaPublisher.PublishSMSOTP(ctx, contact, code, s.config.SMSOTPVerificationTemplate)
+	}
+
+	return maskContact(contact), 0, nil
+}
+
+func (s *UserService) ConfirmAccountDeletion(ctx context.Context, userID uuid.UUID, code string) (time.Time, error) {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	// Try to get OTP by code
+	otpRecord, err := s.otpRepo.GetByCode(ctx, userID, code, "account_deletion")
+	if err != nil {
+		return time.Time{}, errutil.ErrInvalidArgument
+	}
+
+	if otpRecord.VerifiedAt != nil || time.Now().After(otpRecord.ExpiresAt) {
+		return time.Time{}, errutil.ErrInvalidArgument
+	}
+
+	// Mark OTP as verified
+	s.otpRepo.Verify(ctx, otpRecord.ID)
+
+	// Schedule deletion (e.g., 30 days grace period)
+	deletionTime := time.Now().Add(30 * 24 * time.Hour)
+	if err := s.userRepo.SetDeletionPending(ctx, user.ID, deletionTime); err != nil {
+		return time.Time{}, err
+	}
+
+	// Revoke all sessions
+	s.sessionRepo.DeleteAllByUserID(ctx, userID, nil)
+
+	return deletionTime, nil
+}
+
+func (s *UserService) CancelAccountDeletion(ctx context.Context, userID uuid.UUID) error {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	if !user.DeletionPending {
+		return errutil.ErrInvalidArgument
+	}
+
+	return s.userRepo.CancelDeletion(ctx, userID)
+}
+
+// Helper function to mask contact info
+func maskContact(contact string) string {
+	if strings.Contains(contact, "@") {
+		// Email masking: j***@example.com
+		parts := strings.Split(contact, "@")
+		if len(parts) != 2 || len(parts[0]) == 0 {
+			return contact
+		}
+		masked := string(parts[0][0]) + "***@" + parts[1]
+		return masked
+	}
+	// Phone masking: +1***456
+	if len(contact) < 6 {
+		return contact
+	}
+	return contact[:3] + "***" + contact[len(contact)-3:]
 }
