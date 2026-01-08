@@ -47,12 +47,21 @@ func NewRateLimitInterceptor(limiter *ratelimit.Limiter, cfg *config.Config) con
 
 // extractRateLimitKey tries to find a unique identifier in the request message
 func extractRateLimitKey(req connect.AnyRequest) string {
-	type identifier interface {
+	type emailIdentifier interface {
 		GetEmail() string
 	}
-	if msg, ok := req.Any().(identifier); ok {
+	if msg, ok := req.Any().(emailIdentifier); ok {
 		if email := msg.GetEmail(); email != "" {
 			return email
+		}
+	}
+
+	type phoneIdentifier interface {
+		GetPhone() string
+	}
+	if msg, ok := req.Any().(phoneIdentifier); ok {
+		if phone := msg.GetPhone(); phone != "" {
+			return phone
 		}
 	}
 

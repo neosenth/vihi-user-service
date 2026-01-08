@@ -18,6 +18,7 @@ type PhoneOTPRepository interface {
 	GetRecentByPhone(ctx context.Context, phone string, within time.Duration) ([]*models.PhoneLoginOTP, error)
 	IncrementAttempts(ctx context.Context, id uuid.UUID) error
 	Verify(ctx context.Context, id uuid.UUID) error
+	UpdateLastSentAt(ctx context.Context, id uuid.UUID) error
 	DeleteExpired(ctx context.Context) error
 	DeleteByPhone(ctx context.Context, phone string) error
 }
@@ -32,18 +33,18 @@ func NewPhoneOTPRepository(db *sql.DB) PhoneOTPRepository {
 
 func (r *phoneOTPRepository) Create(ctx context.Context, otp *models.PhoneLoginOTP) error {
 	query := `
-		INSERT INTO phone_login_otps (id, phone, code, attempts, expires_at)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO phone_login_otps (id, phone, code, attempts, expires_at, last_sent_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
 	`
 	_, err := r.db.ExecContext(ctx, query,
-		otp.ID, otp.Phone, otp.Code, otp.Attempts, otp.ExpiresAt,
+		otp.ID, otp.Phone, otp.Code, otp.Attempts, otp.ExpiresAt, otp.LastSentAt,
 	)
 	return err
 }
 
 func (r *phoneOTPRepository) GetByPhoneAndCode(ctx context.Context, phone, code string) (*models.PhoneLoginOTP, error) {
 	query := `
-		SELECT id, phone, code, attempts, expires_at, verified_at, created_at
+		SELECT id, phone, code, attempts, expires_at, verified_at, last_sent_at, created_at
 		FROM phone_login_otps
 		WHERE phone = $1 AND code = $2 AND expires_at > CURRENT_TIMESTAMP
 		ORDER BY created_at DESC
@@ -53,7 +54,7 @@ func (r *phoneOTPRepository) GetByPhoneAndCode(ctx context.Context, phone, code 
 	var verifiedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, phone, code).Scan(
 		&otp.ID, &otp.Phone, &otp.Code, &otp.Attempts,
-		&otp.ExpiresAt, &verifiedAt, &otp.CreatedAt,
+		&otp.ExpiresAt, &verifiedAt, &otp.LastSentAt, &otp.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -69,7 +70,7 @@ func (r *phoneOTPRepository) GetByPhoneAndCode(ctx context.Context, phone, code 
 
 func (r *phoneOTPRepository) GetRecentByPhone(ctx context.Context, phone string, within time.Duration) ([]*models.PhoneLoginOTP, error) {
 	query := `
-		SELECT id, phone, code, attempts, expires_at, verified_at, created_at
+		SELECT id, phone, code, attempts, expires_at, verified_at, last_sent_at, created_at
 		FROM phone_login_otps
 		WHERE phone = $1 AND created_at > $2
 		ORDER BY created_at DESC
@@ -87,7 +88,7 @@ func (r *phoneOTPRepository) GetRecentByPhone(ctx context.Context, phone string,
 		var verifiedAt sql.NullTime
 		err := rows.Scan(
 			&otp.ID, &otp.Phone, &otp.Code, &otp.Attempts,
-			&otp.ExpiresAt, &verifiedAt, &otp.CreatedAt,
+			&otp.ExpiresAt, &verifiedAt, &otp.LastSentAt, &otp.CreatedAt,
 		)
 		if err != nil {
 			return nil, err
@@ -114,6 +115,26 @@ func (r *phoneOTPRepository) Verify(ctx context.Context, id uuid.UUID) error {
 	query := `
 		UPDATE phone_login_otps
 		SET verified_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`
+	result, err := r.db.ExecContext(ctx, query, id)
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
+}
+
+func (r *phoneOTPRepository) UpdateLastSentAt(ctx context.Context, id uuid.UUID) error {
+	query := `
+		UPDATE phone_login_otps
+		SET last_sent_at = CURRENT_TIMESTAMP
 		WHERE id = $1
 	`
 	result, err := r.db.ExecContext(ctx, query, id)

@@ -35,6 +35,7 @@ type Config struct {
 
 	// Business Logic Defaults
 	OTPExpiry        time.Duration
+	OTPCooldown      time.Duration // Minimum time between OTP sends
 	DefaultPageSize  int
 	MaxPageSize      int
 	EnableReflection bool
@@ -65,6 +66,9 @@ type Config struct {
 
 	// Session Management
 	MaxSessionsPerUser int
+
+	// Auth - Public endpoints that don't require authentication
+	PublicEndpoints map[string]bool
 }
 
 func Load() *Config {
@@ -89,6 +93,7 @@ func Load() *Config {
 		RefreshTokenExpiry: getEnvAsDuration("REFRESH_TOKEN_EXPIRY", 7*24*time.Hour),
 
 		OTPExpiry:        getEnvAsDuration("OTP_EXPIRY", 10*time.Minute),
+		OTPCooldown:      getEnvAsDuration("OTP_COOLDOWN", 60*time.Second), // 60 seconds between sends
 		DefaultPageSize:  getEnvAsInt("DEFAULT_PAGE_SIZE", 10),
 		MaxPageSize:      getEnvAsInt("MAX_PAGE_SIZE", 100),
 		EnableReflection: getEnvAsBool("ENABLE_REFLECTION", true),
@@ -142,8 +147,9 @@ func Load() *Config {
 			Window: getEnvAsDuration("RL_CREATE_USER_WINDOW", 24*time.Hour),
 		},
 		"/user.v1.UserService/SendPhoneLoginOTP": {
-			// 3 OTPs per phone per 10 minutes - prevents spam
-			Limit:  getEnvAsInt("RL_PHONE_OTP_LIMIT", 3),
+			// Higher limit at middleware level - service handles actual OTP rate limiting
+			// This just prevents extreme abuse (e.g., DDoS)
+			Limit:  getEnvAsInt("RL_PHONE_OTP_LIMIT", 20),
 			Window: getEnvAsDuration("RL_PHONE_OTP_WINDOW", 10*time.Minute),
 		},
 		"/user.v1.UserService/VerifyPhoneLoginOTP": {
@@ -151,6 +157,26 @@ func Load() *Config {
 			Limit:  getEnvAsInt("RL_VERIFY_PHONE_OTP_LIMIT", 5),
 			Window: getEnvAsDuration("RL_VERIFY_PHONE_OTP_WINDOW", 15*time.Minute),
 		},
+	}
+
+	// Initialize Public Endpoints (no authentication required)
+	// All other endpoints are protected by default (secure by design)
+	cfg.PublicEndpoints = map[string]bool{
+		// Registration & Login
+		"/user.v1.UserService/CreateUser":   true,
+		"/user.v1.UserService/Authenticate": true,
+
+		// Token validation (used by gateway)
+		"/user.v1.UserService/ValidateToken": true,
+
+		// Phone OTP login (user doesn't exist yet or is logging in)
+		"/user.v1.UserService/SendPhoneLoginOTP":   true,
+		"/user.v1.UserService/VerifyPhoneLoginOTP": true,
+
+		// Google OAuth (initial authentication)
+		"/user.v1.UserService/GoogleAuth":         true,
+		"/user.v1.UserService/GetGoogleAuthURL":   true,
+		"/user.v1.UserService/GoogleAuthCallback": true,
 	}
 
 	return cfg

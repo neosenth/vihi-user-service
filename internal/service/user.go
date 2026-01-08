@@ -178,21 +178,27 @@ func (s *UserService) Authenticate(ctx context.Context, email, pwd string) (*mod
 	return user, accessToken, refreshToken, accessExpires, nil
 }
 
-func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUID, time.Time, error) {
+func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUID, string, time.Time, error) {
 	claims, err := s.jwtManager.ValidateToken(token)
 	if err != nil {
-		return uuid.Nil, time.Time{}, errutil.ErrUnauthenticated
+		return uuid.Nil, "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
 	userID, err := uuid.Parse(claims.UserID)
 	if err != nil {
-		return uuid.Nil, time.Time{}, errutil.ErrUnauthenticated
+		return uuid.Nil, "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
 	// Check session exists
 	_, err = s.sessionRepo.GetByToken(ctx, token)
 	if err != nil {
-		return uuid.Nil, time.Time{}, errutil.ErrUnauthenticated
+		return uuid.Nil, "", time.Time{}, errutil.ErrUnauthenticated
+	}
+
+	// Get user to retrieve username
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return uuid.Nil, "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
 	expiresAt := time.Time{}
@@ -200,7 +206,7 @@ func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUI
 		expiresAt = claims.ExpiresAt.Time
 	}
 
-	return userID, expiresAt, nil
+	return userID, user.Username, expiresAt, nil
 }
 
 func (s *UserService) RefreshToken(ctx context.Context, refreshToken string) (string, string, time.Time, error) {
@@ -346,58 +352,107 @@ func (s *UserService) GetFollowing(ctx context.Context, userID uuid.UUID, limit,
 // Phone OTP Authentication
 
 // SendPhoneLoginOTP sends an OTP to the phone number for login/registration
-func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (int64, error) {
+// Returns (sent bool, retryAfterSeconds int64, error)
+// - sent=true: OTP was sent, retryAfterSeconds is the cooldown before next request
+// - sent=false: OTP was NOT sent due to rate limit/cooldown, retryAfterSeconds is wait time
+//
+// Logic:
+// - If an unexpired, unverified OTP exists → resend same OTP (with cooldown between resends)
+// - Only generate new OTP if the existing one is expired or was successfully verified
+func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool, int64, error) {
 	// Validate phone format (E.164)
 	phone = strings.TrimSpace(phone)
 	if !strings.HasPrefix(phone, "+") {
-		return 0, errutil.NewInvalidArgumentError(ctx, "phone must be in E.164 format", map[string]string{"phone": "must start with +"})
+		return false, 0, errutil.NewInvalidArgumentError(ctx, "phone must be in E.164 format", map[string]string{"phone": "must start with +"})
 	}
 
 	// Check rate limits - get recent OTPs in last 10 minutes
 	recentOTPs, err := s.phoneOTPRepo.GetRecentByPhone(ctx, phone, 10*time.Minute)
 	if err != nil && err != errutil.ErrNotFound {
-		return 0, err
+		return false, 0, err
 	}
 
-	// Rate limit: max 3 OTPs per 10 minutes
+	// Rate limit: max 3 OTPs per 10 minutes (only counts NEW OTPs, not resends)
+	// This is checked later when generating new OTP
+
+	// Check if there's an existing valid OTP (unexpired and unverified)
+	// If so, resend the same OTP instead of generating a new one
+	if len(recentOTPs) > 0 {
+		lastOTP := recentOTPs[0] // Most recent OTP
+
+		// If OTP is not expired AND not already verified, resend same OTP
+		if lastOTP.ExpiresAt.After(time.Now()) && lastOTP.VerifiedAt == nil {
+			// Use LastSentAt for cooldown check (not CreatedAt)
+			timeSinceLastSent := time.Since(lastOTP.LastSentAt)
+
+			// Check cooldown - must wait between resends
+			if timeSinceLastSent < s.config.OTPCooldown {
+				retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
+				if retryAfter < 1 {
+					retryAfter = 1
+				}
+				// OTP NOT sent - cooldown active, must wait
+				return false, retryAfter, nil
+			}
+
+			// Cooldown passed - resend the same OTP
+			if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, lastOTP.Code); err != nil {
+				return false, 0, err
+			}
+
+			// Update last_sent_at timestamp
+			if err := s.phoneOTPRepo.UpdateLastSentAt(ctx, lastOTP.ID); err != nil {
+				// Log but don't fail - OTP was already sent
+				// In production, you might want to handle this differently
+			}
+
+			// OTP resent successfully, return cooldown period
+			return true, int64(s.config.OTPCooldown.Seconds()), nil
+		}
+	}
+
+	// No valid OTP exists (expired or verified) - generate a new one
+	// First check rate limit for NEW OTP generation
 	if len(recentOTPs) >= 3 {
-		// Calculate retry after seconds
+		// Calculate retry after seconds based on oldest OTP in the window
 		oldestOTP := recentOTPs[len(recentOTPs)-1]
 		retryAfter := int64(10*60 - time.Since(oldestOTP.CreatedAt).Seconds())
 		if retryAfter < 0 {
 			retryAfter = 0
 		}
-		return retryAfter, errutil.NewRateLimitError(ctx, "too many OTP requests", retryAfter)
+		// OTP NOT sent - rate limited
+		return false, retryAfter, nil
 	}
 
-	// Generate OTP
+	// Generate new OTP
 	code, err := otp.GenerateNumericOTP(6)
 	if err != nil {
-		return 0, err
+		return false, 0, err
 	}
 
 	// Create phone login OTP
+	now := time.Now()
 	otpModel := &models.PhoneLoginOTP{
-		ID:        uuid.New(),
-		Phone:     phone,
-		Code:      code,
-		Attempts:  0,
-		ExpiresAt: time.Now().Add(s.config.OTPExpiry),
-		CreatedAt: time.Now(),
+		ID:         uuid.New(),
+		Phone:      phone,
+		Code:       code,
+		Attempts:   0,
+		ExpiresAt:  now.Add(s.config.OTPExpiry),
+		LastSentAt: now,
+		CreatedAt:  now,
 	}
 
 	if err := s.phoneOTPRepo.Create(ctx, otpModel); err != nil {
-		return 0, err
+		return false, 0, err
 	}
 
 	// Publish to Kafka
 	if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, code); err != nil {
-		// Log error but don't fail - OTP is already stored
-		// In production, you might want to handle this differently
-		return 0, err
+		return false, 0, err
 	}
 
-	return 0, nil
+	// Success: new OTP sent, return cooldown period
+	return true, int64(s.config.OTPCooldown.Seconds()), nil
 }
 
 // VerifyPhoneLoginOTP verifies the OTP and logs in or creates a new user

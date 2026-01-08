@@ -96,6 +96,29 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *connect.Request[userv
 		bioVal := *req.Msg.Bio
 		user.Bio = &bioVal
 	}
+	if req.Msg.FirstName != nil {
+		firstNameVal := *req.Msg.FirstName
+		user.FirstName = &firstNameVal
+	}
+	if req.Msg.LastName != nil {
+		lastNameVal := *req.Msg.LastName
+		user.LastName = &lastNameVal
+	}
+	if req.Msg.Gender != nil {
+		genderVal := genderEnumToString(*req.Msg.Gender)
+		user.Gender = &genderVal
+	}
+	if req.Msg.DateOfBirth != nil {
+		dob, err := time.Parse("2006-01-02", *req.Msg.DateOfBirth)
+		if err != nil {
+			return nil, errutil.NewInvalidArgumentError(ctx, "invalid date_of_birth format", map[string]string{"date_of_birth": "must be YYYY-MM-DD"})
+		}
+		user.DateOfBirth = &dob
+	}
+	if req.Msg.Country != nil {
+		countryVal := *req.Msg.Country
+		user.Country = &countryVal
+	}
 
 	updatedUser, err := h.service.UpdateUser(ctx, user)
 	if err != nil {
@@ -105,6 +128,22 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *connect.Request[userv
 	return connect.NewResponse(&userv1.UpdateUserResponse{
 		User: toProtoUser(updatedUser),
 	}), nil
+}
+
+// genderEnumToString converts Gender proto enum to string
+func genderEnumToString(g userv1.Gender) string {
+	switch g {
+	case userv1.Gender_GENDER_MALE:
+		return "male"
+	case userv1.Gender_GENDER_FEMALE:
+		return "female"
+	case userv1.Gender_GENDER_OTHER:
+		return "other"
+	case userv1.Gender_GENDER_PREFER_NOT_TO_SAY:
+		return "prefer_not_to_say"
+	default:
+		return ""
+	}
 }
 
 // DeleteUser permanently removes a user from the system.
@@ -201,7 +240,7 @@ func (h *UserHandler) RefreshToken(ctx context.Context, req *connect.Request[use
 
 // ValidateToken checks if a given access token is currently valid.
 func (h *UserHandler) ValidateToken(ctx context.Context, req *connect.Request[userv1.ValidateTokenRequest]) (*connect.Response[userv1.ValidateTokenResponse], error) {
-	userID, expiresAt, err := h.service.ValidateToken(ctx, req.Msg.Token)
+	userID, username, expiresAt, err := h.service.ValidateToken(ctx, req.Msg.Token)
 	if err != nil {
 		return connect.NewResponse(&userv1.ValidateTokenResponse{
 			Valid: false,
@@ -211,6 +250,7 @@ func (h *UserHandler) ValidateToken(ctx context.Context, req *connect.Request[us
 	return connect.NewResponse(&userv1.ValidateTokenResponse{
 		Valid:     true,
 		UserId:    userID.String(),
+		Username:  username,
 		ExpiresAt: expiresAt.Unix(),
 	}), nil
 }
@@ -412,13 +452,15 @@ func (h *UserHandler) GetFollowing(ctx context.Context, req *connect.Request[use
 
 // SendPhoneLoginOTP sends an OTP to the phone number
 func (h *UserHandler) SendPhoneLoginOTP(ctx context.Context, req *connect.Request[userv1.SendPhoneLoginOTPRequest]) (*connect.Response[userv1.SendPhoneLoginOTPResponse], error) {
-	retryAfter, err := h.service.SendPhoneLoginOTP(ctx, req.Msg.Phone)
+	sent, retryAfter, err := h.service.SendPhoneLoginOTP(ctx, req.Msg.Phone)
 	if err != nil {
 		return nil, err
 	}
 
+	// sent=true: OTP was sent, retryAfter is cooldown before next request
+	// sent=false: OTP was NOT sent (rate limited/cooldown), retryAfter is wait time
 	return connect.NewResponse(&userv1.SendPhoneLoginOTPResponse{
-		Success:           true,
+		Success:           sent,
 		RetryAfterSeconds: retryAfter,
 	}), nil
 }
@@ -630,6 +672,29 @@ func toProtoUser(u *models.User) *userv1.User {
 		authProvider = userv1.AuthProvider_AUTH_PROVIDER_UNSPECIFIED
 	}
 
+	// Determine gender
+	var gender userv1.Gender
+	if u.Gender != nil {
+		switch *u.Gender {
+		case "male":
+			gender = userv1.Gender_GENDER_MALE
+		case "female":
+			gender = userv1.Gender_GENDER_FEMALE
+		case "other":
+			gender = userv1.Gender_GENDER_OTHER
+		case "prefer_not_to_say":
+			gender = userv1.Gender_GENDER_PREFER_NOT_TO_SAY
+		default:
+			gender = userv1.Gender_GENDER_UNSPECIFIED
+		}
+	}
+
+	// Format date of birth
+	var dateOfBirth string
+	if u.DateOfBirth != nil {
+		dateOfBirth = u.DateOfBirth.Format("2006-01-02")
+	}
+
 	// Calculate can_change_username and next_username_change_at
 	canChange := canChangeUsername(u)
 	var nextChangeAt int64
@@ -646,6 +711,11 @@ func toProtoUser(u *models.User) *userv1.User {
 		PhoneVerified:        u.PhoneVerified,
 		AvatarUrl:            getStringValue(u.AvatarURL),
 		Bio:                  getStringValue(u.Bio),
+		FirstName:            getStringValue(u.FirstName),
+		LastName:             getStringValue(u.LastName),
+		Gender:               gender,
+		DateOfBirth:          dateOfBirth,
+		Country:              getStringValue(u.Country),
 		AuthProvider:         authProvider,
 		CanChangeUsername:    canChange,
 		NextUsernameChangeAt: nextChangeAt,

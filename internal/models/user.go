@@ -16,6 +16,11 @@ type User struct {
 	PhoneVerified       bool       `db:"phone_verified"`
 	AvatarURL           *string    `db:"avatar_url"`
 	Bio                 *string    `db:"bio"`
+	FirstName           *string    `db:"first_name"`
+	LastName            *string    `db:"last_name"`
+	Gender              *string    `db:"gender"` // 'male', 'female', 'other', 'prefer_not_to_say'
+	DateOfBirth         *time.Time `db:"date_of_birth"`
+	Country             *string    `db:"country"`
 	AuthProvider        string     `db:"auth_provider"` // 'local', 'phone', 'google'
 	GoogleID            *string    `db:"google_id"`
 	LastUsernameChange  *time.Time `db:"last_username_change"`
@@ -63,5 +68,6 @@ type PhoneLoginOTP struct {
 	Attempts   int        `db:"attempts"`
 	ExpiresAt  time.Time  `db:"expires_at"`
 	VerifiedAt *time.Time `db:"verified_at"`
+	LastSentAt time.Time  `db:"last_sent_at"` // Tracks when OTP was last sent (for cooldown)
 	CreatedAt  time.Time  `db:"created_at"`
 }
