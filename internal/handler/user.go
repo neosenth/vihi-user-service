@@ -1063,10 +1063,12 @@ func (h *UserHandler) SearchUsers(ctx context.Context, req *connect.Request[user
 	return connect.NewResponse(&userv1.SearchUsersResponse{
 		Users: protoUsers,
 		Pagination: &commonv1.PaginationResponse{
-			CurrentPage: page,
+			Page:        page,
 			PageSize:    pageSize,
-			TotalItems:  int32(total),
+			TotalItems:  total,
 			TotalPages:  totalPages,
+			HasNext:     page < totalPages,
+			HasPrevious: page > 1,
 		},
 	}), nil
 }
@@ -1210,10 +1212,12 @@ func (h *UserHandler) GetBlockedUsers(ctx context.Context, req *connect.Request[
 	return connect.NewResponse(&userv1.GetBlockedUsersResponse{
 		BlockedUsers: protoUsers,
 		Pagination: &commonv1.PaginationResponse{
-			CurrentPage: page,
+			Page:        page,
 			PageSize:    pageSize,
-			TotalItems:  int32(total),
+			TotalItems:  total,
 			TotalPages:  totalPages,
+			HasNext:     page < totalPages,
+			HasPrevious: page > 1,
 		},
 	}), nil
 }
@@ -1338,10 +1342,12 @@ func (h *UserHandler) GetUsersByRole(ctx context.Context, req *connect.Request[u
 	return connect.NewResponse(&userv1.GetUsersByRoleResponse{
 		Users: protoUsers,
 		Pagination: &commonv1.PaginationResponse{
-			CurrentPage: page,
+			Page:        page,
 			PageSize:    pageSize,
-			TotalItems:  int32(total),
+			TotalItems:  total,
 			TotalPages:  totalPages,
+			HasNext:     page < totalPages,
+			HasPrevious: page > 1,
 		},
 	}), nil
 }
