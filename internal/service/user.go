@@ -110,6 +110,28 @@ func (s *UserService) GetUser(ctx context.Context, id uuid.UUID) (*models.User, 
 	return s.userRepo.GetByID(ctx, id)
 }
 
+// GetUserWithBlockCheck returns a user if the requester hasn't blocked them and vice versa
+// If requesterID is nil (anonymous/public request), no block check is performed
+func (s *UserService) GetUserWithBlockCheck(ctx context.Context, targetID uuid.UUID, requesterID *uuid.UUID) (*models.User, error) {
+	// If requester is the same as target, skip block check
+	if requesterID != nil && *requesterID == targetID {
+		return s.userRepo.GetByID(ctx, targetID)
+	}
+
+	// Check blocks if requester is authenticated
+	if requesterID != nil {
+		blocked, err := s.blockRepo.IsBlockedEither(ctx, *requesterID, targetID)
+		if err != nil {
+			return nil, err
+		}
+		if blocked {
+			return nil, errutil.NewPermissionDeniedError(ctx, "user not found", nil) // Don't reveal blocking
+		}
+	}
+
+	return s.userRepo.GetByID(ctx, targetID)
+}
+
 func (s *UserService) UpdateUser(ctx context.Context, user *models.User) (*models.User, error) {
 	if err := s.userRepo.Update(ctx, user); err != nil {
 		return nil, err
@@ -142,6 +164,23 @@ func (s *UserService) ListUsers(ctx context.Context, limit, offset int) ([]*mode
 
 // Authentication
 
+// checkUserBanned checks if a user is currently banned and returns an appropriate error
+func (s *UserService) checkUserBanned(ctx context.Context, user *models.User) error {
+	if !user.IsBannedNow() {
+		return nil
+	}
+
+	var reason, bannedUntil string
+	if user.BanReason != nil {
+		reason = *user.BanReason
+	}
+	if user.BannedUntil != nil {
+		bannedUntil = user.BannedUntil.Format(time.RFC3339)
+	}
+
+	return errutil.NewAccountSuspendedError(ctx, reason, bannedUntil)
+}
+
 func (s *UserService) Authenticate(ctx context.Context, email, pwd string) (*models.User, string, string, time.Time, error) {
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {
@@ -150,6 +189,11 @@ func (s *UserService) Authenticate(ctx context.Context, email, pwd string) (*mod
 
 	if user.PasswordHash == nil || !password.Verify(pwd, *user.PasswordHash) {
 		return nil, "", "", time.Time{}, errutil.ErrUnauthenticated
+	}
+
+	// Check if user is banned
+	if err := s.checkUserBanned(ctx, user); err != nil {
+		return nil, "", "", time.Time{}, err
 	}
 
 	// Generate tokens (include role for RBAC)
@@ -204,6 +248,11 @@ func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUI
 		return uuid.Nil, "", "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
+	// Check if user is banned
+	if err := s.checkUserBanned(ctx, user); err != nil {
+		return uuid.Nil, "", "", time.Time{}, err
+	}
+
 	expiresAt := time.Time{}
 	if claims.ExpiresAt != nil {
 		expiresAt = claims.ExpiresAt.Time
@@ -233,6 +282,11 @@ func (s *UserService) RefreshToken(ctx context.Context, refreshToken string) (st
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return "", "", time.Time{}, errutil.ErrUnauthenticated
+	}
+
+	// Check if user is banned
+	if err := s.checkUserBanned(ctx, user); err != nil {
+		return "", "", time.Time{}, err
 	}
 
 	// Generate new tokens (include current role for RBAC)
@@ -308,6 +362,20 @@ func (s *UserService) VerifyOTP(ctx context.Context, userID uuid.UUID, code, otp
 // Follow operations
 
 func (s *UserService) FollowUser(ctx context.Context, followerID, followingID uuid.UUID) error {
+	// Can't follow yourself
+	if followerID == followingID {
+		return errutil.ErrInvalidArgument
+	}
+
+	// Check if either user has blocked the other
+	blocked, err := s.blockRepo.IsBlockedEither(ctx, followerID, followingID)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return errutil.NewPermissionDeniedError(ctx, "cannot follow this user", nil)
+	}
+
 	follow := &models.Follow{
 		FollowerID:  followerID,
 		FollowingID: followingID,
@@ -520,6 +588,11 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 		isNewUser = true
 	} else if err != nil {
 		return nil, "", "", time.Time{}, false, err
+	} else {
+		// Existing user - check if banned
+		if err := s.checkUserBanned(ctx, user); err != nil {
+			return nil, "", "", time.Time{}, false, err
+		}
 	}
 	// Phone is already set after verification, no need to update
 
@@ -615,6 +688,10 @@ func (s *UserService) GoogleAuth(ctx context.Context, idToken, deviceID, deviceN
 		if claims.Email != "" {
 			existingUser, err := s.userRepo.GetByEmail(ctx, claims.Email)
 			if err == nil {
+				// Check if existing user is banned before linking
+				if err := s.checkUserBanned(ctx, existingUser); err != nil {
+					return nil, "", "", time.Time{}, false, err
+				}
 				// Link Google account to existing user
 				existingUser.GoogleID = &claims.Sub
 				if existingUser.AuthProvider == "local" {
@@ -657,6 +734,11 @@ func (s *UserService) GoogleAuth(ctx context.Context, idToken, deviceID, deviceN
 		}
 	} else if err != nil {
 		return nil, "", "", time.Time{}, false, err
+	} else {
+		// User found by Google ID - check if banned
+		if err := s.checkUserBanned(ctx, user); err != nil {
+			return nil, "", "", time.Time{}, false, err
+		}
 	}
 
 	// Generate tokens
@@ -1635,12 +1717,84 @@ func (s *UserService) GetUserByUsername(ctx context.Context, usernameStr string)
 	return s.userRepo.GetByUsername(ctx, usernameStr)
 }
 
+// GetUserByUsernameWithBlockCheck returns a user by username with block check
+// If requesterID is nil (anonymous/public request), no block check is performed
+func (s *UserService) GetUserByUsernameWithBlockCheck(ctx context.Context, usernameStr string, requesterID *uuid.UUID) (*models.User, error) {
+	user, err := s.userRepo.GetByUsername(ctx, usernameStr)
+	if err != nil {
+		return nil, err
+	}
+
+	// If requester is the same as target, skip block check
+	if requesterID != nil && *requesterID == user.ID {
+		return user, nil
+	}
+
+	// Check blocks if requester is authenticated
+	if requesterID != nil {
+		blocked, err := s.blockRepo.IsBlockedEither(ctx, *requesterID, user.ID)
+		if err != nil {
+			return nil, err
+		}
+		if blocked {
+			return nil, errutil.NewPermissionDeniedError(ctx, "user not found", nil) // Don't reveal blocking
+		}
+	}
+
+	return user, nil
+}
+
 // SearchUsers searches for users by query string
 func (s *UserService) SearchUsers(ctx context.Context, query string, limit, offset int) ([]*models.User, int64, error) {
 	if len(query) < 2 {
 		return nil, 0, errutil.ErrInvalidArgument
 	}
 	return s.userRepo.Search(ctx, query, limit, offset)
+}
+
+// SearchUsersWithBlockFilter searches for users and filters out blocked users
+// If requesterID is nil (anonymous/public request), no block filtering is performed
+func (s *UserService) SearchUsersWithBlockFilter(ctx context.Context, query string, requesterID *uuid.UUID, limit, offset int) ([]*models.User, int64, error) {
+	if len(query) < 2 {
+		return nil, 0, errutil.ErrInvalidArgument
+	}
+
+	users, total, err := s.userRepo.Search(ctx, query, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// If no requester (public), return all results
+	if requesterID == nil {
+		return users, total, nil
+	}
+
+	// Filter out blocked users
+	filtered := make([]*models.User, 0, len(users))
+	for _, user := range users {
+		// Skip self
+		if user.ID == *requesterID {
+			filtered = append(filtered, user)
+			continue
+		}
+
+		blocked, err := s.blockRepo.IsBlockedEither(ctx, *requesterID, user.ID)
+		if err != nil {
+			continue // Skip on error, don't fail entire search
+		}
+		if !blocked {
+			filtered = append(filtered, user)
+		}
+	}
+
+	// Adjust total count (approximate - blocked users removed from current page)
+	blockedCount := int64(len(users) - len(filtered))
+	adjustedTotal := total - blockedCount
+	if adjustedTotal < 0 {
+		adjustedTotal = 0
+	}
+
+	return filtered, adjustedTotal, nil
 }
 
 // Availability Checks

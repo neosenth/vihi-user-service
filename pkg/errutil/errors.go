@@ -158,3 +158,29 @@ func NewPermissionDeniedError(ctx context.Context, msg string, details map[strin
 	}
 	return resErr
 }
+
+// NewAccountSuspendedError creates an error for banned/suspended accounts
+func NewAccountSuspendedError(ctx context.Context, reason string, bannedUntil string) error {
+	traceID := contextutil.GetTraceID(ctx)
+
+	details := map[string]string{}
+	if reason != "" {
+		details["reason"] = reason
+	}
+	if bannedUntil != "" {
+		details["banned_until"] = bannedUntil
+	}
+
+	detail := &commonv1.Error{
+		Code:    commonv1.ErrorCode_ERROR_CODE_FORBIDDEN.String(),
+		Message: "Your account has been suspended.",
+		TraceId: traceID,
+		Details: details,
+	}
+
+	resErr := connect.NewError(connect.CodePermissionDenied, errors.New("account suspended"))
+	if d, detailErr := connect.NewErrorDetail(detail); detailErr == nil {
+		resErr.AddDetail(d)
+	}
+	return resErr
+}

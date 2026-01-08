@@ -55,7 +55,15 @@ func (h *UserHandler) GetUser(ctx context.Context, req *connect.Request[userv1.G
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"id": "must be a valid UUID"})
 	}
 
-	user, err := h.service.GetUser(ctx, id)
+	// Get requester ID from context (may be nil for public requests)
+	var requesterID *uuid.UUID
+	if userIDStr := middleware.GetUserIDFromContext(ctx); userIDStr != "" {
+		if parsed, err := uuid.Parse(userIDStr); err == nil {
+			requesterID = &parsed
+		}
+	}
+
+	user, err := h.service.GetUserWithBlockCheck(ctx, id, requesterID)
 	if err != nil {
 		return nil, err
 	}
@@ -1016,7 +1024,15 @@ func (h *UserHandler) GetUserByUsername(ctx context.Context, req *connect.Reques
 		return nil, errutil.NewInvalidArgumentError(ctx, "username is required", nil)
 	}
 
-	user, err := h.service.GetUserByUsername(ctx, req.Msg.Username)
+	// Get requester ID from context (may be nil for public requests)
+	var requesterID *uuid.UUID
+	if userIDStr := middleware.GetUserIDFromContext(ctx); userIDStr != "" {
+		if parsed, err := uuid.Parse(userIDStr); err == nil {
+			requesterID = &parsed
+		}
+	}
+
+	user, err := h.service.GetUserByUsernameWithBlockCheck(ctx, req.Msg.Username, requesterID)
 	if err != nil {
 		return nil, err
 	}
@@ -1047,8 +1063,16 @@ func (h *UserHandler) SearchUsers(ctx context.Context, req *connect.Request[user
 		pageSize = int32(h.config.MaxPageSize)
 	}
 
+	// Get requester ID from context (may be nil for public requests)
+	var requesterID *uuid.UUID
+	if userIDStr := middleware.GetUserIDFromContext(ctx); userIDStr != "" {
+		if parsed, err := uuid.Parse(userIDStr); err == nil {
+			requesterID = &parsed
+		}
+	}
+
 	offset := (page - 1) * pageSize
-	users, total, err := h.service.SearchUsers(ctx, req.Msg.Query, int(pageSize), int(offset))
+	users, total, err := h.service.SearchUsersWithBlockFilter(ctx, req.Msg.Query, requesterID, int(pageSize), int(offset))
 	if err != nil {
 		return nil, err
 	}
