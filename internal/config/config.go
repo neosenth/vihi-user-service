@@ -115,8 +115,8 @@ func Load() *Config {
 		GoogleClientSecret: getEnv("GOOGLE_CLIENT_SECRET", ""),
 
 		// Email OTP Notification Config
-		EmailOTPVerificationTemplate: getEnv("EMAIL_OTP_VERIFICATION_TEMPLATE", "NEOSENTH_EMAIL_OTP_VERIFICATION"),
-		EmailOTPSetEmailTemplate:     getEnv("EMAIL_OTP_SET_EMAIL_TEMPLATE", "NEOSENTH_EMAIL_OTP_SET_EMAIL"),
+		EmailOTPVerificationTemplate: getEnv("EMAIL_OTP_VERIFICATION_TEMPLATE", "NEOSENTH_OTP_EMAIL_VERIFICATION"),
+		EmailOTPSetEmailTemplate:     getEnv("EMAIL_OTP_SET_EMAIL_TEMPLATE", "NEOSENTH_OTP_EMAIL_SET_EMAIL"),
 		EmailOTPFromName:             getEnv("EMAIL_OTP_FROM_NAME", "Neosenth Auth"),
 		EmailOTPFromEmail:            getEnv("EMAIL_OTP_FROM_EMAIL", "no-reply@neosenth.com"),
 		EmailOTPSubject:              getEnv("EMAIL_OTP_SUBJECT", "Your OTP Code"),
@@ -125,14 +125,14 @@ func Load() *Config {
 		EmailOTPCompanyName:          getEnv("EMAIL_OTP_COMPANY_NAME", "NEOSENTH"),
 
 		// SMS OTP Notification Config
-		SMSOTPVerificationTemplate: getEnv("SMS_OTP_VERIFICATION_TEMPLATE", "NEOSENTH_SMS_OTP_VERIFICATION"),
-		SMSOTPSetPhoneTemplate:     getEnv("SMS_OTP_SET_PHONE_TEMPLATE", "NEOSENTH_SMS_OTP_SET_PHONE"),
+		SMSOTPVerificationTemplate: getEnv("SMS_OTP_VERIFICATION_TEMPLATE", "NEOSENTH_OTP_SMS_VERIFICATION"),
+		SMSOTPSetPhoneTemplate:     getEnv("SMS_OTP_SET_PHONE_TEMPLATE", "NEOSENTH_OTP_SMS_SET_PHONE"),
 		SMSOTPExpiryMinutes:        getEnvAsInt("SMS_OTP_EXPIRY_MINUTES", 10),
 
 		// Password Change OTP Templates (defaults to verification templates)
-		EmailOTPPasswordChangeTemplate: getEnv("EMAIL_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_EMAIL_OTP_PASSWORD_CHANGE"),
+		EmailOTPPasswordChangeTemplate: getEnv("EMAIL_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_OTP_EMAIL_PASSWORD_CHANGE"),
 		EmailOTPPasswordChangeSubject:  getEnv("EMAIL_OTP_PASSWORD_CHANGE_SUBJECT", "Password Change Verification"),
-		SMSOTPPasswordChangeTemplate:   getEnv("SMS_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_SMS_OTP_PASSWORD_CHANGE"),
+		SMSOTPPasswordChangeTemplate:   getEnv("SMS_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_OTP_SMS_PASSWORD_CHANGE"),
 
 		// Kafka Config
 		KafkaBrokers:    getEnv("KAFKA_BROKERS", "localhost:9092"),
