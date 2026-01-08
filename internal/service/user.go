@@ -149,13 +149,13 @@ func (s *UserService) Authenticate(ctx context.Context, email, pwd string) (*mod
 		return nil, "", "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
-	// Generate tokens
-	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID)
+	// Generate tokens (include role for RBAC)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, err
 	}
 
-	refreshToken, refreshExpires, err := s.jwtManager.GenerateRefreshToken(user.ID)
+	refreshToken, refreshExpires, err := s.jwtManager.GenerateRefreshToken(user.ID, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, err
 	}
@@ -178,27 +178,27 @@ func (s *UserService) Authenticate(ctx context.Context, email, pwd string) (*mod
 	return user, accessToken, refreshToken, accessExpires, nil
 }
 
-func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUID, string, time.Time, error) {
+func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUID, string, string, time.Time, error) {
 	claims, err := s.jwtManager.ValidateToken(token)
 	if err != nil {
-		return uuid.Nil, "", time.Time{}, errutil.ErrUnauthenticated
+		return uuid.Nil, "", "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
 	userID, err := uuid.Parse(claims.UserID)
 	if err != nil {
-		return uuid.Nil, "", time.Time{}, errutil.ErrUnauthenticated
+		return uuid.Nil, "", "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
 	// Check session exists
 	_, err = s.sessionRepo.GetByToken(ctx, token)
 	if err != nil {
-		return uuid.Nil, "", time.Time{}, errutil.ErrUnauthenticated
+		return uuid.Nil, "", "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
-	// Get user to retrieve username
+	// Get user to retrieve username and role
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
-		return uuid.Nil, "", time.Time{}, errutil.ErrUnauthenticated
+		return uuid.Nil, "", "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
 	expiresAt := time.Time{}
@@ -206,7 +206,7 @@ func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUI
 		expiresAt = claims.ExpiresAt.Time
 	}
 
-	return userID, user.Username, expiresAt, nil
+	return userID, user.Username, user.Role, expiresAt, nil
 }
 
 func (s *UserService) RefreshToken(ctx context.Context, refreshToken string) (string, string, time.Time, error) {
@@ -226,13 +226,19 @@ func (s *UserService) RefreshToken(ctx context.Context, refreshToken string) (st
 		return "", "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
-	// Generate new tokens
-	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(userID)
+	// Get user to get their current role (in case it was updated)
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return "", "", time.Time{}, errutil.ErrUnauthenticated
+	}
+
+	// Generate new tokens (include current role for RBAC)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(userID, user.Role)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
 
-	newRefreshToken, _, err := s.jwtManager.GenerateRefreshToken(userID)
+	newRefreshToken, _, err := s.jwtManager.GenerateRefreshToken(userID, user.Role)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
@@ -396,7 +402,7 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 			}
 
 			// Cooldown passed - resend the same OTP
-			if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, lastOTP.Code); err != nil {
+			if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, lastOTP.Code, s.config.SMSOTPVerificationTemplate); err != nil {
 				return false, 0, err
 			}
 
@@ -447,7 +453,7 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 	}
 
 	// Publish to Kafka
-	if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, code); err != nil {
+	if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, code, s.config.SMSOTPVerificationTemplate); err != nil {
 		return false, 0, err
 	}
 
@@ -497,13 +503,12 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 
 		phonePtr := &phone
 		user = &models.User{
-			ID:            uuid.New(),
-			Username:      username,
-			Phone:         phonePtr,
-			PhoneVerified: true,
-			AuthProvider:  "phone",
-			CreatedAt:     time.Now(),
-			UpdatedAt:     time.Now(),
+			ID:           uuid.New(),
+			Username:     username,
+			Phone:        phonePtr, // Phone is set only after verification
+			AuthProvider: "phone",
+			CreatedAt:    time.Now(),
+			UpdatedAt:    time.Now(),
 		}
 
 		if err := s.userRepo.Create(ctx, user); err != nil {
@@ -512,23 +517,16 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 		isNewUser = true
 	} else if err != nil {
 		return nil, "", "", time.Time{}, false, err
-	} else {
-		// Update phone verified status if not already verified
-		if !user.PhoneVerified {
-			user.PhoneVerified = true
-			if err := s.userRepo.Update(ctx, user); err != nil {
-				return nil, "", "", time.Time{}, false, err
-			}
-		}
 	}
+	// Phone is already set after verification, no need to update
 
 	// Generate tokens
-	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
 
-	refreshToken, refreshExpires, err := s.jwtManager.GenerateRefreshToken(user.ID)
+	refreshToken, refreshExpires, err := s.jwtManager.GenerateRefreshToken(user.ID, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
@@ -640,14 +638,13 @@ func (s *UserService) GoogleAuth(ctx context.Context, idToken, deviceID, deviceN
 			emailPtr := &claims.Email
 			googleIDPtr := &claims.Sub
 			user = &models.User{
-				ID:            uuid.New(),
-				Username:      username,
-				Email:         emailPtr,
-				EmailVerified: claims.EmailVerified,
-				GoogleID:      googleIDPtr,
-				AuthProvider:  "google",
-				CreatedAt:     time.Now(),
-				UpdatedAt:     time.Now(),
+				ID:           uuid.New(),
+				Username:     username,
+				Email:        emailPtr, // Email from Google is considered verified
+				GoogleID:     googleIDPtr,
+				AuthProvider: "google",
+				CreatedAt:    time.Now(),
+				UpdatedAt:    time.Now(),
 			}
 
 			if err := s.userRepo.Create(ctx, user); err != nil {
@@ -660,12 +657,12 @@ func (s *UserService) GoogleAuth(ctx context.Context, idToken, deviceID, deviceN
 	}
 
 	// Generate tokens
-	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
 
-	refreshToken, refreshExpires, err := s.jwtManager.GenerateRefreshToken(user.ID)
+	refreshToken, refreshExpires, err := s.jwtManager.GenerateRefreshToken(user.ID, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
@@ -722,7 +719,7 @@ func (s *UserService) GoogleAuthCallback(ctx context.Context, code, redirectURI,
 			if err == nil {
 				// User exists with this email but no Google ID linked - link it
 				existingUser.GoogleID = &claims.Sub
-				existingUser.EmailVerified = existingUser.EmailVerified || claims.EmailVerified
+				// Email from Google is considered verified; no separate flag needed
 				if err := s.userRepo.Update(ctx, existingUser); err != nil {
 					return nil, "", "", time.Time{}, false, err
 				}
@@ -742,14 +739,13 @@ func (s *UserService) GoogleAuthCallback(ctx context.Context, code, redirectURI,
 			emailPtr := &claims.Email
 			googleIDPtr := &claims.Sub
 			user = &models.User{
-				ID:            uuid.New(),
-				Username:      username,
-				Email:         emailPtr,
-				EmailVerified: claims.EmailVerified,
-				GoogleID:      googleIDPtr,
-				AuthProvider:  "google",
-				CreatedAt:     time.Now(),
-				UpdatedAt:     time.Now(),
+				ID:           uuid.New(),
+				Username:     username,
+				Email:        emailPtr, // Email from Google is considered verified
+				GoogleID:     googleIDPtr,
+				AuthProvider: "google",
+				CreatedAt:    time.Now(),
+				UpdatedAt:    time.Now(),
 			}
 
 			if err := s.userRepo.Create(ctx, user); err != nil {
@@ -762,12 +758,12 @@ func (s *UserService) GoogleAuthCallback(ctx context.Context, code, redirectURI,
 	}
 
 	// Generate tokens
-	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
 
-	refreshToken, refreshExpires, err := s.jwtManager.GenerateRefreshToken(user.ID)
+	refreshToken, refreshExpires, err := s.jwtManager.GenerateRefreshToken(user.ID, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
@@ -916,33 +912,582 @@ func (s *UserService) LinkGoogleAccount(ctx context.Context, userID uuid.UUID, i
 	return s.UpdateUser(ctx, user)
 }
 
-// LinkPhoneNumber links a phone number to an existing user
-func (s *UserService) LinkPhoneNumber(ctx context.Context, userID uuid.UUID, phone, code string) (*models.User, error) {
-	// Verify OTP
-	verified, err := s.VerifyOTP(ctx, userID, code, "phone_verification")
-	if err != nil || !verified {
-		return nil, errutil.ErrUnauthenticated
+// Set Email (add or change email with OTP verification)
+
+// InitiateSetEmail starts the process of setting email by sending an OTP to the new email
+// Returns (sent bool, retryAfterSeconds int64, isChange bool, error)
+// isChange is true if user already has an email (changing), false if adding new email
+func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, email string) (bool, int64, bool, error) {
+	// Validate email format
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return false, 0, false, errutil.NewInvalidArgumentError(ctx, "email cannot be empty", nil)
 	}
 
-	// Get user
+	// Get user to verify they exist and get username for email
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
+		return false, 0, false, err
+	}
+
+	// Determine if this is a change or new addition
+	isChange := user.Email != nil && *user.Email != ""
+
+	// Check if the email is already in use by another user
+	existingUser, err := s.userRepo.GetByEmail(ctx, email)
+	if err == nil && existingUser.ID != userID {
+		return false, 0, isChange, errutil.NewInvalidArgumentError(ctx, "email already in use", map[string]string{"email": "this email is already registered"})
+	}
+	if err != nil && err != errutil.ErrNotFound {
+		return false, 0, isChange, err
+	}
+
+	// Check if same as current email
+	if user.Email != nil && *user.Email == email {
+		return false, 0, isChange, errutil.NewInvalidArgumentError(ctx, "email must be different from current email", nil)
+	}
+
+	otpType := "set_email"
+
+	// Check for existing valid OTP for this user+type
+	existingOTP, err := s.otpRepo.GetLatestByUserAndType(ctx, userID, otpType)
+	if err != nil && err != errutil.ErrNotFound {
+		return false, 0, isChange, err
+	}
+
+	// If there's a valid unexpired OTP with matching email, check cooldown and resend
+	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
+		// Check if metadata matches the email
+		if existingOTP.Metadata != nil && s.getMetadataValue(*existingOTP.Metadata, "email") == email {
+			timeSinceLastSent := time.Since(existingOTP.LastSentAt)
+
+			// Check cooldown
+			if timeSinceLastSent < s.config.OTPCooldown {
+				retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
+				if retryAfter < 1 {
+					retryAfter = 1
+				}
+				return false, retryAfter, isChange, nil
+			}
+
+			// Resend the same OTP
+			if err := s.kafkaPublisher.PublishEmailOTP(ctx, email, user.Username, existingOTP.Code, s.config.EmailOTPSetEmailTemplate, s.config.EmailOTPSetEmailSubject); err != nil {
+				return false, 0, isChange, err
+			}
+
+			// Update last_sent_at
+			if err := s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID); err != nil {
+				// Log but don't fail - OTP was already sent
+			}
+
+			return true, int64(s.config.OTPCooldown.Seconds()), isChange, nil
+		}
+	}
+
+	// Rate limit: check recent OTPs (max 3 per 10 minutes)
+	recentOTPs, err := s.otpRepo.GetRecentByUserAndType(ctx, userID, otpType, 10*time.Minute)
+	if err != nil && err != errutil.ErrNotFound {
+		return false, 0, isChange, err
+	}
+
+	if len(recentOTPs) >= 3 {
+		oldestOTP := recentOTPs[len(recentOTPs)-1]
+		retryAfter := int64(10*60 - time.Since(oldestOTP.CreatedAt).Seconds())
+		if retryAfter < 0 {
+			retryAfter = 0
+		}
+		return false, retryAfter, isChange, nil
+	}
+
+	// Generate new OTP
+	code, err := otp.GenerateNumericOTP(6)
+	if err != nil {
+		return false, 0, isChange, err
+	}
+
+	// Create metadata JSON with email
+	metadata := `{"email":"` + email + `"}`
+
+	// Create OTP
+	now := time.Now()
+	otpModel := &models.OTP{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Code:       code,
+		Type:       otpType,
+		Channel:    "email",
+		Metadata:   &metadata,
+		Attempts:   0,
+		ExpiresAt:  now.Add(s.config.OTPExpiry),
+		LastSentAt: now,
+	}
+
+	if err := s.otpRepo.Create(ctx, otpModel); err != nil {
+		return false, 0, isChange, err
+	}
+
+	// Send email OTP
+	if err := s.kafkaPublisher.PublishEmailOTP(ctx, email, user.Username, code, s.config.EmailOTPSetEmailTemplate, s.config.EmailOTPSetEmailSubject); err != nil {
+		return false, 0, isChange, err
+	}
+
+	return true, int64(s.config.OTPCooldown.Seconds()), isChange, nil
+}
+
+// ConfirmSetEmail verifies the OTP and sets the email address
+func (s *UserService) ConfirmSetEmail(ctx context.Context, userID uuid.UUID, email, code string) (*models.User, error) {
+	email = strings.TrimSpace(email)
+	otpType := "set_email"
+
+	// Get OTP
+	otpModel, err := s.otpRepo.GetByCode(ctx, userID, code, otpType)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
+	}
+
+	// Check if already verified
+	if otpModel.VerifiedAt != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "OTP already used", nil)
+	}
+
+	// Check attempts (max 5)
+	if otpModel.Attempts >= 5 {
+		return nil, errutil.NewInvalidArgumentError(ctx, "too many attempts, please request a new OTP", nil)
+	}
+
+	// Increment attempts
+	if err := s.otpRepo.IncrementAttempts(ctx, otpModel.ID); err != nil {
 		return nil, err
 	}
 
-	// Check if phone is already linked to another user
-	existingUser, err := s.userRepo.GetByPhone(ctx, phone)
+	// Verify the email matches what was requested (from metadata)
+	storedEmail := ""
+	if otpModel.Metadata != nil {
+		storedEmail = s.getMetadataValue(*otpModel.Metadata, "email")
+	}
+	if storedEmail != email {
+		return nil, errutil.NewInvalidArgumentError(ctx, "email does not match the OTP request", nil)
+	}
+
+	// Check if email is still available (might have been taken since OTP was sent)
+	existingUser, err := s.userRepo.GetByEmail(ctx, email)
 	if err == nil && existingUser.ID != userID {
-		return nil, errutil.ErrAlreadyExists
+		return nil, errutil.NewInvalidArgumentError(ctx, "email is no longer available", nil)
 	}
 	if err != nil && err != errutil.ErrNotFound {
 		return nil, err
 	}
 
-	// Link phone number
-	phonePtr := &phone
-	user.Phone = phonePtr
-	user.PhoneVerified = true
+	// Mark OTP as verified
+	if err := s.otpRepo.Verify(ctx, otpModel.ID); err != nil {
+		return nil, err
+	}
 
-	return s.UpdateUser(ctx, user)
+	// Update user's email (only set after verification)
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	user.Email = &email
+	user.UpdatedAt = time.Now()
+
+	if err := s.userRepo.Update(ctx, user); err != nil {
+		return nil, err
+	}
+
+	return s.userRepo.GetByID(ctx, userID)
+}
+
+// Set Phone (add or change phone with OTP verification)
+
+// InitiateSetPhone starts the process of setting phone by sending an OTP to the new phone
+// Returns (sent bool, retryAfterSeconds int64, isChange bool, error)
+// isChange is true if user already has a phone (changing), false if adding new phone
+func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, phone string) (bool, int64, bool, error) {
+	// Validate phone format (E.164)
+	phone = strings.TrimSpace(phone)
+	if !strings.HasPrefix(phone, "+") {
+		return false, 0, false, errutil.NewInvalidArgumentError(ctx, "phone must be in E.164 format", map[string]string{"phone": "must start with +"})
+	}
+
+	// Get user to verify they exist
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return false, 0, false, err
+	}
+
+	// Determine if this is a change or new addition
+	isChange := user.Phone != nil && *user.Phone != ""
+
+	// Check if the phone is already in use by another user
+	existingUser, err := s.userRepo.GetByPhone(ctx, phone)
+	if err == nil && existingUser.ID != userID {
+		return false, 0, isChange, errutil.NewInvalidArgumentError(ctx, "phone number already in use", map[string]string{"phone": "this phone is already registered"})
+	}
+	if err != nil && err != errutil.ErrNotFound {
+		return false, 0, isChange, err
+	}
+
+	// Check if same as current phone
+	if user.Phone != nil && *user.Phone == phone {
+		return false, 0, isChange, errutil.NewInvalidArgumentError(ctx, "phone must be different from current phone", nil)
+	}
+
+	otpType := "set_phone"
+
+	// Check for existing valid OTP for this user+type
+	existingOTP, err := s.otpRepo.GetLatestByUserAndType(ctx, userID, otpType)
+	if err != nil && err != errutil.ErrNotFound {
+		return false, 0, isChange, err
+	}
+
+	// If there's a valid unexpired OTP with matching phone, check cooldown and resend
+	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
+		// Check if metadata matches the phone
+		if existingOTP.Metadata != nil && s.getMetadataValue(*existingOTP.Metadata, "phone") == phone {
+			timeSinceLastSent := time.Since(existingOTP.LastSentAt)
+
+			// Check cooldown
+			if timeSinceLastSent < s.config.OTPCooldown {
+				retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
+				if retryAfter < 1 {
+					retryAfter = 1
+				}
+				return false, retryAfter, isChange, nil
+			}
+
+			// Resend the same OTP
+			if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.SMSOTPSetPhoneTemplate); err != nil {
+				return false, 0, isChange, err
+			}
+
+			// Update last_sent_at
+			if err := s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID); err != nil {
+				// Log but don't fail - OTP was already sent
+			}
+
+			return true, int64(s.config.OTPCooldown.Seconds()), isChange, nil
+		}
+	}
+
+	// Rate limit: check recent OTPs (max 3 per 10 minutes)
+	recentOTPs, err := s.otpRepo.GetRecentByUserAndType(ctx, userID, otpType, 10*time.Minute)
+	if err != nil && err != errutil.ErrNotFound {
+		return false, 0, isChange, err
+	}
+
+	if len(recentOTPs) >= 3 {
+		oldestOTP := recentOTPs[len(recentOTPs)-1]
+		retryAfter := int64(10*60 - time.Since(oldestOTP.CreatedAt).Seconds())
+		if retryAfter < 0 {
+			retryAfter = 0
+		}
+		return false, retryAfter, isChange, nil
+	}
+
+	// Generate new OTP
+	code, err := otp.GenerateNumericOTP(6)
+	if err != nil {
+		return false, 0, isChange, err
+	}
+
+	// Create metadata JSON with phone
+	metadata := `{"phone":"` + phone + `"}`
+
+	// Create OTP
+	now := time.Now()
+	otpModel := &models.OTP{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Code:       code,
+		Type:       otpType,
+		Channel:    "sms",
+		Metadata:   &metadata,
+		Attempts:   0,
+		ExpiresAt:  now.Add(s.config.OTPExpiry),
+		LastSentAt: now,
+	}
+
+	if err := s.otpRepo.Create(ctx, otpModel); err != nil {
+		return false, 0, isChange, err
+	}
+
+	// Send SMS OTP
+	if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, code, s.config.SMSOTPSetPhoneTemplate); err != nil {
+		return false, 0, isChange, err
+	}
+
+	return true, int64(s.config.OTPCooldown.Seconds()), isChange, nil
+}
+
+// ConfirmSetPhone verifies the OTP and sets the phone number
+func (s *UserService) ConfirmSetPhone(ctx context.Context, userID uuid.UUID, phone, code string) (*models.User, error) {
+	phone = strings.TrimSpace(phone)
+	otpType := "set_phone"
+
+	// Get OTP
+	otpModel, err := s.otpRepo.GetByCode(ctx, userID, code, otpType)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
+	}
+
+	// Check if already verified
+	if otpModel.VerifiedAt != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "OTP already used", nil)
+	}
+
+	// Check attempts (max 5)
+	if otpModel.Attempts >= 5 {
+		return nil, errutil.NewInvalidArgumentError(ctx, "too many attempts, please request a new OTP", nil)
+	}
+
+	// Increment attempts
+	if err := s.otpRepo.IncrementAttempts(ctx, otpModel.ID); err != nil {
+		return nil, err
+	}
+
+	// Verify the phone matches what was requested (from metadata)
+	storedPhone := ""
+	if otpModel.Metadata != nil {
+		storedPhone = s.getMetadataValue(*otpModel.Metadata, "phone")
+	}
+	if storedPhone != phone {
+		return nil, errutil.NewInvalidArgumentError(ctx, "phone number does not match the OTP request", nil)
+	}
+
+	// Check if phone is still available (might have been taken since OTP was sent)
+	existingUser, err := s.userRepo.GetByPhone(ctx, phone)
+	if err == nil && existingUser.ID != userID {
+		return nil, errutil.NewInvalidArgumentError(ctx, "phone number is no longer available", nil)
+	}
+	if err != nil && err != errutil.ErrNotFound {
+		return nil, err
+	}
+
+	// Mark OTP as verified
+	if err := s.otpRepo.Verify(ctx, otpModel.ID); err != nil {
+		return nil, err
+	}
+
+	// Update user's phone (only set after verification)
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	user.Phone = &phone
+	user.UpdatedAt = time.Now()
+
+	if err := s.userRepo.Update(ctx, user); err != nil {
+		return nil, err
+	}
+
+	return s.userRepo.GetByID(ctx, userID)
+}
+
+// Password Change (with OTP verification)
+
+// InitiatePasswordChange starts the password change process by sending an OTP
+// Returns (sent bool, retryAfterSeconds int64, maskedRecipient string, error)
+func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UUID, channel string) (bool, int64, string, error) {
+	// Get user
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return false, 0, "", err
+	}
+
+	// Determine recipient based on channel
+	var recipient string
+	var maskedRecipient string
+
+	if channel == "sms" {
+		if user.Phone == nil || *user.Phone == "" {
+			return false, 0, "", errutil.NewInvalidArgumentError(ctx, "user has no phone number", map[string]string{"channel": "sms not available"})
+		}
+		recipient = *user.Phone
+		maskedRecipient = maskPhone(recipient)
+	} else {
+		// Default to email
+		channel = "email"
+		if user.Email == nil || *user.Email == "" {
+			return false, 0, "", errutil.NewInvalidArgumentError(ctx, "user has no email address", map[string]string{"channel": "email not available"})
+		}
+		recipient = *user.Email
+		maskedRecipient = maskEmail(recipient)
+	}
+
+	otpType := "password_change"
+
+	// Check for existing valid OTP for this user+type
+	existingOTP, err := s.otpRepo.GetLatestByUserAndType(ctx, userID, otpType)
+	if err != nil && err != errutil.ErrNotFound {
+		return false, 0, "", err
+	}
+
+	// If there's a valid unexpired OTP, check cooldown and resend
+	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
+		timeSinceLastSent := time.Since(existingOTP.LastSentAt)
+
+		// Check cooldown
+		if timeSinceLastSent < s.config.OTPCooldown {
+			retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			return false, retryAfter, maskedRecipient, nil
+		}
+
+		// Resend the same OTP
+		if channel == "sms" {
+			if err := s.kafkaPublisher.PublishSMSOTP(ctx, recipient, existingOTP.Code, s.config.SMSOTPPasswordChangeTemplate); err != nil {
+				return false, 0, "", err
+			}
+		} else {
+			if err := s.kafkaPublisher.PublishEmailOTP(ctx, recipient, user.Username, existingOTP.Code, s.config.EmailOTPPasswordChangeTemplate, s.config.EmailOTPPasswordChangeSubject); err != nil {
+				return false, 0, "", err
+			}
+		}
+
+		// Update last_sent_at
+		if err := s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID); err != nil {
+			// Log but don't fail
+		}
+
+		return true, int64(s.config.OTPCooldown.Seconds()), maskedRecipient, nil
+	}
+
+	// Rate limit: check recent OTPs (max 3 per 10 minutes)
+	recentOTPs, err := s.otpRepo.GetRecentByUserAndType(ctx, userID, otpType, 10*time.Minute)
+	if err != nil && err != errutil.ErrNotFound {
+		return false, 0, "", err
+	}
+
+	if len(recentOTPs) >= 3 {
+		oldestOTP := recentOTPs[len(recentOTPs)-1]
+		retryAfter := int64(10*60 - time.Since(oldestOTP.CreatedAt).Seconds())
+		if retryAfter < 0 {
+			retryAfter = 0
+		}
+		return false, retryAfter, maskedRecipient, nil
+	}
+
+	// Generate new OTP
+	code, err := otp.GenerateNumericOTP(6)
+	if err != nil {
+		return false, 0, "", err
+	}
+
+	// Create OTP
+	now := time.Now()
+	otpModel := &models.OTP{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Code:       code,
+		Type:       otpType,
+		Channel:    channel,
+		Attempts:   0,
+		ExpiresAt:  now.Add(s.config.OTPExpiry),
+		LastSentAt: now,
+	}
+
+	if err := s.otpRepo.Create(ctx, otpModel); err != nil {
+		return false, 0, "", err
+	}
+
+	// Send OTP
+	if channel == "sms" {
+		if err := s.kafkaPublisher.PublishSMSOTP(ctx, recipient, code, s.config.SMSOTPPasswordChangeTemplate); err != nil {
+			return false, 0, "", err
+		}
+	} else {
+		if err := s.kafkaPublisher.PublishEmailOTP(ctx, recipient, user.Username, code, s.config.EmailOTPPasswordChangeTemplate, s.config.EmailOTPPasswordChangeSubject); err != nil {
+			return false, 0, "", err
+		}
+	}
+
+	return true, int64(s.config.OTPCooldown.Seconds()), maskedRecipient, nil
+}
+
+// ConfirmPasswordChange verifies the OTP and updates the password
+func (s *UserService) ConfirmPasswordChange(ctx context.Context, userID uuid.UUID, code, newPassword string) (*models.User, error) {
+	otpType := "password_change"
+
+	// Get OTP
+	otpModel, err := s.otpRepo.GetByCode(ctx, userID, code, otpType)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
+	}
+
+	// Check if already verified
+	if otpModel.VerifiedAt != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "OTP already used", nil)
+	}
+
+	// Check attempts (max 5)
+	if otpModel.Attempts >= 5 {
+		return nil, errutil.NewInvalidArgumentError(ctx, "too many attempts, please request a new OTP", nil)
+	}
+
+	// Increment attempts
+	if err := s.otpRepo.IncrementAttempts(ctx, otpModel.ID); err != nil {
+		return nil, err
+	}
+
+	// Mark OTP as verified
+	if err := s.otpRepo.Verify(ctx, otpModel.ID); err != nil {
+		return nil, err
+	}
+
+	// Hash new password
+	passwordHash, err := password.Hash(newPassword)
+	if err != nil {
+		return nil, err
+	}
+
+	// Update password
+	if err := s.userRepo.UpdatePassword(ctx, userID, passwordHash); err != nil {
+		return nil, err
+	}
+
+	return s.userRepo.GetByID(ctx, userID)
+}
+
+// maskEmail masks an email address for display (e.g., "j***@gmail.com")
+func maskEmail(email string) string {
+	parts := strings.Split(email, "@")
+	if len(parts) != 2 {
+		return "***"
+	}
+	local := parts[0]
+	domain := parts[1]
+	if len(local) <= 1 {
+		return local + "***@" + domain
+	}
+	return string(local[0]) + "***@" + domain
+}
+
+// maskPhone masks a phone number for display (e.g., "+1***4567")
+func maskPhone(phone string) string {
+	if len(phone) <= 4 {
+		return "***"
+	}
+	return phone[:2] + "***" + phone[len(phone)-4:]
+}
+
+// getMetadataValue extracts a value from a JSON metadata string
+// Simple implementation for common use cases like {"key":"value"}
+func (s *UserService) getMetadataValue(metadata, key string) string {
+	// Simple JSON parsing for {"key":"value"} format
+	searchKey := `"` + key + `":"`
+	startIdx := strings.Index(metadata, searchKey)
+	if startIdx == -1 {
+		return ""
+	}
+	startIdx += len(searchKey)
+	endIdx := strings.Index(metadata[startIdx:], `"`)
+	if endIdx == -1 {
+		return ""
+	}
+	return metadata[startIdx : startIdx+endIdx]
 }

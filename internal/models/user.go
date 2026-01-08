@@ -6,14 +6,39 @@ import (
 	"github.com/google/uuid"
 )
 
+// User roles for RBAC
+const (
+	RoleUser       = "user"        // Regular user - default role
+	RoleAdmin      = "admin"       // Administrator - can manage users
+	RoleSuperAdmin = "super_admin" // Super Admin - can manage admins
+)
+
+// IsValidRole checks if a role string is valid
+func IsValidRole(role string) bool {
+	return role == RoleUser || role == RoleAdmin || role == RoleSuperAdmin
+}
+
+// RoleHierarchy returns the hierarchy level of a role (higher = more permissions)
+func RoleHierarchy(role string) int {
+	switch role {
+	case RoleSuperAdmin:
+		return 3
+	case RoleAdmin:
+		return 2
+	case RoleUser:
+		return 1
+	default:
+		return 0
+	}
+}
+
 type User struct {
 	ID                  uuid.UUID  `db:"id"`
 	Username            string     `db:"username"`
-	Email               *string    `db:"email"` // Nullable for phone-only users
-	Phone               *string    `db:"phone"`
-	PasswordHash        *string    `db:"password_hash"` // Nullable for phone-only users
-	EmailVerified       bool       `db:"email_verified"`
-	PhoneVerified       bool       `db:"phone_verified"`
+	Email               *string    `db:"email"`         // Nullable for phone-only users (only set after verification)
+	Phone               *string    `db:"phone"`         // Nullable (only set after verification)
+	PasswordHash        *string    `db:"password_hash"` // Nullable for phone-only/OAuth users
+	Role                string     `db:"role"`          // 'user', 'admin', 'super_admin'
 	AvatarURL           *string    `db:"avatar_url"`
 	Bio                 *string    `db:"bio"`
 	FirstName           *string    `db:"first_name"`
@@ -49,14 +74,19 @@ type Follow struct {
 	CreatedAt   time.Time `db:"created_at"`
 }
 
+// OTP represents a one-time password for various verification flows
+// Metadata field (JSONB) can store additional context like new_email, new_phone, etc.
 type OTP struct {
 	ID         uuid.UUID  `db:"id"`
 	UserID     uuid.UUID  `db:"user_id"`
 	Code       string     `db:"code"`
-	Type       string     `db:"type"`
-	Channel    string     `db:"channel"`
+	Type       string     `db:"type"`     // e.g., 'email_verification', 'phone_verification', 'email_change', 'phone_change'
+	Channel    string     `db:"channel"`  // 'email' or 'sms'
+	Metadata   *string    `db:"metadata"` // JSONB for storing additional data (e.g., {"new_email": "..."})
+	Attempts   int        `db:"attempts"`
 	ExpiresAt  time.Time  `db:"expires_at"`
 	VerifiedAt *time.Time `db:"verified_at"`
+	LastSentAt time.Time  `db:"last_sent_at"` // Tracks when OTP was last sent (for cooldown)
 	CreatedAt  time.Time  `db:"created_at"`
 }
 

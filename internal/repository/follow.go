@@ -57,8 +57,8 @@ func (r *followRepository) Delete(ctx context.Context, followerID, followingID u
 
 func (r *followRepository) GetFollowers(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, error) {
 	query := `
-		SELECT u.id, u.username, u.email, u.phone, u.password_hash, u.email_verified, 
-		       u.phone_verified, u.avatar_url, u.bio, u.created_at, u.updated_at
+		SELECT u.id, u.username, u.email, u.phone, u.password_hash, u.role,
+		       u.avatar_url, u.bio, u.created_at, u.updated_at
 		FROM follows f
 		JOIN users u ON f.follower_id = u.id
 		WHERE f.following_id = $1
@@ -75,8 +75,8 @@ func (r *followRepository) GetFollowers(ctx context.Context, userID uuid.UUID, l
 	for rows.Next() {
 		user := &models.User{}
 		err := rows.Scan(
-			&user.ID, &user.Username, &user.Email, &user.Phone, &user.PasswordHash,
-			&user.EmailVerified, &user.PhoneVerified, &user.AvatarURL, &user.Bio,
+			&user.ID, &user.Username, &user.Email, &user.Phone, &user.PasswordHash, &user.Role,
+			&user.AvatarURL, &user.Bio,
 			&user.CreatedAt, &user.UpdatedAt,
 		)
 		if err != nil {
@@ -89,8 +89,8 @@ func (r *followRepository) GetFollowers(ctx context.Context, userID uuid.UUID, l
 
 func (r *followRepository) GetFollowing(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, error) {
 	query := `
-		SELECT u.id, u.username, u.email, u.phone, u.password_hash, u.email_verified, 
-		       u.phone_verified, u.avatar_url, u.bio, u.created_at, u.updated_at
+		SELECT u.id, u.username, u.email, u.phone, u.password_hash, u.role,
+		       u.avatar_url, u.bio, u.created_at, u.updated_at
 		FROM follows f
 		JOIN users u ON f.following_id = u.id
 		WHERE f.follower_id = $1
@@ -107,8 +107,8 @@ func (r *followRepository) GetFollowing(ctx context.Context, userID uuid.UUID, l
 	for rows.Next() {
 		user := &models.User{}
 		err := rows.Scan(
-			&user.ID, &user.Username, &user.Email, &user.Phone, &user.PasswordHash,
-			&user.EmailVerified, &user.PhoneVerified, &user.AvatarURL, &user.Bio,
+			&user.ID, &user.Username, &user.Email, &user.Phone, &user.PasswordHash, &user.Role,
+			&user.AvatarURL, &user.Bio,
 			&user.CreatedAt, &user.UpdatedAt,
 		)
 		if err != nil {

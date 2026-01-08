@@ -140,3 +140,21 @@ func NewInternalError(ctx context.Context, msg string) error {
 	}
 	return resErr
 }
+
+// NewPermissionDeniedError creates a permission denied error with optional details
+func NewPermissionDeniedError(ctx context.Context, msg string, details map[string]string) error {
+	traceID := contextutil.GetTraceID(ctx)
+
+	detail := &commonv1.Error{
+		Code:    commonv1.ErrorCode_ERROR_CODE_FORBIDDEN.String(),
+		Message: msg,
+		TraceId: traceID,
+		Details: details,
+	}
+
+	resErr := connect.NewError(connect.CodePermissionDenied, errors.New(msg))
+	if d, detailErr := connect.NewErrorDetail(detail); detailErr == nil {
+		resErr.AddDetail(d)
+	}
+	return resErr
+}

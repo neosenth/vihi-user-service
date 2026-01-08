@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"vihi-user-service/internal/config"
+	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/models"
 	"vihi-user-service/internal/service"
 	"vihi-user-service/pkg/errutil"
@@ -80,14 +81,8 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *connect.Request[userv
 	if req.Msg.Username != nil {
 		user.Username = *req.Msg.Username
 	}
-	if req.Msg.Email != nil {
-		emailVal := *req.Msg.Email
-		user.Email = &emailVal
-	}
-	if req.Msg.Phone != nil {
-		phoneVal := *req.Msg.Phone
-		user.Phone = &phoneVal
-	}
+	// Note: Email and phone updates are handled via InitiateEmailChange/ConfirmEmailChange
+	// and InitiatePhoneChange/ConfirmPhoneChange endpoints with OTP verification
 	if req.Msg.AvatarUrl != nil {
 		avatarVal := *req.Msg.AvatarUrl
 		user.AvatarURL = &avatarVal
@@ -151,6 +146,21 @@ func (h *UserHandler) DeleteUser(ctx context.Context, req *connect.Request[userv
 	id, err := uuid.Parse(req.Msg.Id)
 	if err != nil {
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"id": "must be a valid UUID"})
+	}
+
+	// Get requester info from context
+	requesterID := middleware.GetUserIDFromContext(ctx)
+	requesterRole := middleware.GetRoleFromContext(ctx)
+
+	// Get target user to check their role
+	targetUser, err := h.service.GetUser(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	// Check if requester can delete this user
+	if !middleware.CanDeleteUser(requesterRole, requesterID, id.String(), targetUser.Role) {
+		return nil, errutil.NewPermissionDeniedError(ctx, "cannot delete this user", nil)
 	}
 
 	if err := h.service.DeleteUser(ctx, id); err != nil {
@@ -240,7 +250,7 @@ func (h *UserHandler) RefreshToken(ctx context.Context, req *connect.Request[use
 
 // ValidateToken checks if a given access token is currently valid.
 func (h *UserHandler) ValidateToken(ctx context.Context, req *connect.Request[userv1.ValidateTokenRequest]) (*connect.Response[userv1.ValidateTokenResponse], error) {
-	userID, username, expiresAt, err := h.service.ValidateToken(ctx, req.Msg.Token)
+	userID, username, role, expiresAt, err := h.service.ValidateToken(ctx, req.Msg.Token)
 	if err != nil {
 		return connect.NewResponse(&userv1.ValidateTokenResponse{
 			Valid: false,
@@ -251,6 +261,7 @@ func (h *UserHandler) ValidateToken(ctx context.Context, req *connect.Request[us
 		Valid:     true,
 		UserId:    userID.String(),
 		Username:  username,
+		Role:      role,
 		ExpiresAt: expiresAt.Unix(),
 	}), nil
 }
@@ -560,24 +571,6 @@ func (h *UserHandler) LinkGoogleAccount(ctx context.Context, req *connect.Reques
 	}), nil
 }
 
-// LinkPhoneNumber links a phone number to an existing user
-func (h *UserHandler) LinkPhoneNumber(ctx context.Context, req *connect.Request[userv1.LinkPhoneNumberRequest]) (*connect.Response[userv1.LinkPhoneNumberResponse], error) {
-	userID, err := uuid.Parse(req.Msg.UserId)
-	if err != nil {
-		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
-	}
-
-	user, err := h.service.LinkPhoneNumber(ctx, userID, req.Msg.Phone, req.Msg.Code)
-	if err != nil {
-		return nil, err
-	}
-
-	return connect.NewResponse(&userv1.LinkPhoneNumberResponse{
-		Success: true,
-		User:    toProtoUser(user),
-	}), nil
-}
-
 // Username Management
 
 // UpdateUsername updates the username if allowed
@@ -595,6 +588,183 @@ func (h *UserHandler) UpdateUsername(ctx context.Context, req *connect.Request[u
 	return connect.NewResponse(&userv1.UpdateUsernameResponse{
 		User:                toProtoUser(user),
 		NextChangeAllowedAt: nextChangeAt.Unix(),
+	}), nil
+}
+
+// Set Email (add or change email with OTP verification)
+
+// InitiateSetEmail starts the process of setting email by sending an OTP to the new email
+func (h *UserHandler) InitiateSetEmail(ctx context.Context, req *connect.Request[userv1.InitiateSetEmailRequest]) (*connect.Response[userv1.InitiateSetEmailResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+
+	if req.Msg.Email == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "email is required", map[string]string{"email": "cannot be empty"})
+	}
+
+	sent, retryAfter, isChange, err := h.service.InitiateSetEmail(ctx, userID, req.Msg.Email)
+	if err != nil {
+		return nil, err
+	}
+
+	message := "OTP sent to the email address"
+	if !sent {
+		message = "Please wait before requesting another OTP"
+	}
+
+	return connect.NewResponse(&userv1.InitiateSetEmailResponse{
+		Success:           sent,
+		Message:           message,
+		RetryAfterSeconds: retryAfter,
+		IsChange:          isChange,
+	}), nil
+}
+
+// ConfirmSetEmail verifies the OTP and sets the email address
+func (h *UserHandler) ConfirmSetEmail(ctx context.Context, req *connect.Request[userv1.ConfirmSetEmailRequest]) (*connect.Response[userv1.ConfirmSetEmailResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+
+	if req.Msg.Email == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "email is required", map[string]string{"email": "cannot be empty"})
+	}
+
+	if req.Msg.Code == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "OTP code is required", map[string]string{"code": "cannot be empty"})
+	}
+
+	user, err := h.service.ConfirmSetEmail(ctx, userID, req.Msg.Email, req.Msg.Code)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.ConfirmSetEmailResponse{
+		Success: true,
+		User:    toProtoUser(user),
+	}), nil
+}
+
+// Set Phone (add or change phone with OTP verification)
+
+// InitiateSetPhone starts the process of setting phone by sending an OTP to the new phone
+func (h *UserHandler) InitiateSetPhone(ctx context.Context, req *connect.Request[userv1.InitiateSetPhoneRequest]) (*connect.Response[userv1.InitiateSetPhoneResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+
+	if req.Msg.Phone == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "phone is required", map[string]string{"phone": "cannot be empty"})
+	}
+
+	sent, retryAfter, isChange, err := h.service.InitiateSetPhone(ctx, userID, req.Msg.Phone)
+	if err != nil {
+		return nil, err
+	}
+
+	message := "OTP sent to the phone number"
+	if !sent {
+		message = "Please wait before requesting another OTP"
+	}
+
+	return connect.NewResponse(&userv1.InitiateSetPhoneResponse{
+		Success:           sent,
+		Message:           message,
+		RetryAfterSeconds: retryAfter,
+		IsChange:          isChange,
+	}), nil
+}
+
+// ConfirmSetPhone verifies the OTP and sets the phone number
+func (h *UserHandler) ConfirmSetPhone(ctx context.Context, req *connect.Request[userv1.ConfirmSetPhoneRequest]) (*connect.Response[userv1.ConfirmSetPhoneResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+
+	if req.Msg.Phone == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "phone is required", map[string]string{"phone": "cannot be empty"})
+	}
+
+	if req.Msg.Code == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "OTP code is required", map[string]string{"code": "cannot be empty"})
+	}
+
+	user, err := h.service.ConfirmSetPhone(ctx, userID, req.Msg.Phone, req.Msg.Code)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.ConfirmSetPhoneResponse{
+		Success: true,
+		User:    toProtoUser(user),
+	}), nil
+}
+
+// Password Change (with OTP verification)
+
+// InitiatePasswordChange starts the password change process by sending an OTP
+func (h *UserHandler) InitiatePasswordChange(ctx context.Context, req *connect.Request[userv1.InitiatePasswordChangeRequest]) (*connect.Response[userv1.InitiatePasswordChangeResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+
+	// Determine channel from proto enum
+	channel := "email"
+	if req.Msg.Channel == userv1.OTPChannel_OTP_CHANNEL_SMS {
+		channel = "sms"
+	}
+
+	sent, retryAfter, maskedRecipient, err := h.service.InitiatePasswordChange(ctx, userID, channel)
+	if err != nil {
+		return nil, err
+	}
+
+	message := "OTP sent successfully"
+	if !sent {
+		message = "Please wait before requesting another OTP"
+	}
+
+	return connect.NewResponse(&userv1.InitiatePasswordChangeResponse{
+		Success:           sent,
+		Message:           message,
+		RetryAfterSeconds: retryAfter,
+		MaskedRecipient:   maskedRecipient,
+	}), nil
+}
+
+// ConfirmPasswordChange verifies the OTP and updates the password
+func (h *UserHandler) ConfirmPasswordChange(ctx context.Context, req *connect.Request[userv1.ConfirmPasswordChangeRequest]) (*connect.Response[userv1.ConfirmPasswordChangeResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+
+	if req.Msg.Code == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "OTP code is required", map[string]string{"code": "cannot be empty"})
+	}
+
+	if req.Msg.NewPassword == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "new password is required", map[string]string{"newPassword": "cannot be empty"})
+	}
+
+	if len(req.Msg.NewPassword) < 8 {
+		return nil, errutil.NewInvalidArgumentError(ctx, "password must be at least 8 characters", map[string]string{"newPassword": "too short"})
+	}
+
+	user, err := h.service.ConfirmPasswordChange(ctx, userID, req.Msg.Code, req.Msg.NewPassword)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.ConfirmPasswordChangeResponse{
+		Success: true,
+		User:    toProtoUser(user),
 	}), nil
 }
 
@@ -702,13 +872,24 @@ func toProtoUser(u *models.User) *userv1.User {
 		nextChangeAt = u.LastUsernameChange.Add(30 * 24 * time.Hour).Unix()
 	}
 
+	// Determine user role
+	var role userv1.UserRole
+	switch u.Role {
+	case models.RoleUser:
+		role = userv1.UserRole_USER_ROLE_USER
+	case models.RoleAdmin:
+		role = userv1.UserRole_USER_ROLE_ADMIN
+	case models.RoleSuperAdmin:
+		role = userv1.UserRole_USER_ROLE_SUPER_ADMIN
+	default:
+		role = userv1.UserRole_USER_ROLE_USER
+	}
+
 	p := &userv1.User{
 		Id:                   u.ID.String(),
 		Username:             u.Username,
 		Email:                getStringValue(u.Email),
 		Phone:                getStringValue(u.Phone),
-		EmailVerified:        u.EmailVerified,
-		PhoneVerified:        u.PhoneVerified,
 		AvatarUrl:            getStringValue(u.AvatarURL),
 		Bio:                  getStringValue(u.Bio),
 		FirstName:            getStringValue(u.FirstName),
@@ -719,6 +900,8 @@ func toProtoUser(u *models.User) *userv1.User {
 		AuthProvider:         authProvider,
 		CanChangeUsername:    canChange,
 		NextUsernameChangeAt: nextChangeAt,
+		HasPassword:          u.PasswordHash != nil && *u.PasswordHash != "",
+		Role:                 role,
 		CreatedAt:            u.CreatedAt.Unix(),
 		UpdatedAt:            u.UpdatedAt.Unix(),
 	}

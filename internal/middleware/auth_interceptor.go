@@ -3,10 +3,12 @@ package middleware
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"connectrpc.com/connect"
 
 	"vihi-user-service/internal/config"
+	"vihi-user-service/internal/models"
 	"vihi-user-service/pkg/contextutil"
 )
 
@@ -14,12 +16,14 @@ import (
 const (
 	HeaderUserID        = "X-User-ID"
 	HeaderUserUsername  = "X-User-Username"
+	HeaderUserRole      = "X-User-Role"
 	HeaderAuthenticated = "X-Authenticated"
 )
 
 // NewAuthInterceptor creates a Connect interceptor that validates
 // authentication headers from the gateway for protected endpoints.
 // All endpoints are protected by default unless explicitly listed as public in config.
+// Also enforces role-based access control for admin endpoints.
 func NewAuthInterceptor(cfg *config.Config) connect.UnaryInterceptorFunc {
 	interceptor := func(next connect.UnaryFunc) connect.UnaryFunc {
 		return connect.UnaryFunc(func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
@@ -50,8 +54,27 @@ func NewAuthInterceptor(cfg *config.Config) connect.UnaryInterceptorFunc {
 				)
 			}
 
+			// Get user role from gateway header (defaults to "user" if not set)
+			role := req.Header().Get(HeaderUserRole)
+			if role == "" || !models.IsValidRole(role) {
+				role = models.RoleUser
+			}
+
+			// Check role-based access for admin endpoints
+			if requiredRoles, isAdminEndpoint := cfg.AdminEndpoints[procedure]; isAdminEndpoint {
+				if !slices.Contains(requiredRoles, role) {
+					return nil, connect.NewError(
+						connect.CodePermissionDenied,
+						errors.New("insufficient permissions: admin access required"),
+					)
+				}
+			}
+
 			// Add user ID to context for use in handlers
 			ctx = contextutil.WithUserID(ctx, userID)
+
+			// Add role to context for use in handlers
+			ctx = SetUserContext(ctx, userID, role)
 
 			// Add username to context if provided
 			username := req.Header().Get(HeaderUserUsername)

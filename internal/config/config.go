@@ -48,16 +48,24 @@ type Config struct {
 	GoogleClientSecret string
 
 	// Email OTP Notification Config
-	EmailOTPTemplateName  string
-	EmailOTPFromName      string
-	EmailOTPFromEmail     string
-	EmailOTPSubject       string
-	EmailOTPExpiryMinutes int
-	EmailOTPCompanyName   string
+	EmailOTPVerificationTemplate string
+	EmailOTPSetEmailTemplate     string // For add/change email
+	EmailOTPFromName             string
+	EmailOTPFromEmail            string
+	EmailOTPSubject              string
+	EmailOTPSetEmailSubject      string // For add/change email
+	EmailOTPExpiryMinutes        int
+	EmailOTPCompanyName          string
 
 	// SMS OTP Notification Config
-	SMSOTPTemplateName  string
-	SMSOTPExpiryMinutes int
+	SMSOTPVerificationTemplate string
+	SMSOTPSetPhoneTemplate     string // For add/change phone
+	SMSOTPExpiryMinutes        int
+
+	// Password Change OTP Templates
+	EmailOTPPasswordChangeTemplate string
+	EmailOTPPasswordChangeSubject  string
+	SMSOTPPasswordChangeTemplate   string
 
 	// Kafka Config
 	KafkaBrokers    string
@@ -69,6 +77,10 @@ type Config struct {
 
 	// Auth - Public endpoints that don't require authentication
 	PublicEndpoints map[string]bool
+
+	// RBAC - Admin endpoints that require specific roles
+	// Key: endpoint procedure, Value: list of allowed roles
+	AdminEndpoints map[string][]string
 }
 
 func Load() *Config {
@@ -103,16 +115,24 @@ func Load() *Config {
 		GoogleClientSecret: getEnv("GOOGLE_CLIENT_SECRET", ""),
 
 		// Email OTP Notification Config
-		EmailOTPTemplateName:  getEnv("EMAIL_OTP_TEMPLATE_NAME", "NEOSENTH_EMAIL_OTP"),
-		EmailOTPFromName:      getEnv("EMAIL_OTP_FROM_NAME", "Neosenth Auth"),
-		EmailOTPFromEmail:     getEnv("EMAIL_OTP_FROM_EMAIL", "no-reply@neosenth.com"),
-		EmailOTPSubject:       getEnv("EMAIL_OTP_SUBJECT", "Your OTP Code"),
-		EmailOTPExpiryMinutes: getEnvAsInt("EMAIL_OTP_EXPIRY_MINUTES", 10),
-		EmailOTPCompanyName:   getEnv("EMAIL_OTP_COMPANY_NAME", "NEOSENTH"),
+		EmailOTPVerificationTemplate: getEnv("EMAIL_OTP_VERIFICATION_TEMPLATE", "NEOSENTH_EMAIL_OTP_VERIFICATION"),
+		EmailOTPSetEmailTemplate:     getEnv("EMAIL_OTP_SET_EMAIL_TEMPLATE", "NEOSENTH_EMAIL_OTP_SET_EMAIL"),
+		EmailOTPFromName:             getEnv("EMAIL_OTP_FROM_NAME", "Neosenth Auth"),
+		EmailOTPFromEmail:            getEnv("EMAIL_OTP_FROM_EMAIL", "no-reply@neosenth.com"),
+		EmailOTPSubject:              getEnv("EMAIL_OTP_SUBJECT", "Your OTP Code"),
+		EmailOTPSetEmailSubject:      getEnv("EMAIL_OTP_SET_EMAIL_SUBJECT", "Verify Your Email Address"),
+		EmailOTPExpiryMinutes:        getEnvAsInt("EMAIL_OTP_EXPIRY_MINUTES", 10),
+		EmailOTPCompanyName:          getEnv("EMAIL_OTP_COMPANY_NAME", "NEOSENTH"),
 
 		// SMS OTP Notification Config
-		SMSOTPTemplateName:  getEnv("SMS_OTP_TEMPLATE_NAME", "NEOSENTH_SMS_OTP"),
-		SMSOTPExpiryMinutes: getEnvAsInt("SMS_OTP_EXPIRY_MINUTES", 10),
+		SMSOTPVerificationTemplate: getEnv("SMS_OTP_VERIFICATION_TEMPLATE", "NEOSENTH_SMS_OTP_VERIFICATION"),
+		SMSOTPSetPhoneTemplate:     getEnv("SMS_OTP_SET_PHONE_TEMPLATE", "NEOSENTH_SMS_OTP_SET_PHONE"),
+		SMSOTPExpiryMinutes:        getEnvAsInt("SMS_OTP_EXPIRY_MINUTES", 10),
+
+		// Password Change OTP Templates (defaults to verification templates)
+		EmailOTPPasswordChangeTemplate: getEnv("EMAIL_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_EMAIL_OTP_PASSWORD_CHANGE"),
+		EmailOTPPasswordChangeSubject:  getEnv("EMAIL_OTP_PASSWORD_CHANGE_SUBJECT", "Password Change Verification"),
+		SMSOTPPasswordChangeTemplate:   getEnv("SMS_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_SMS_OTP_PASSWORD_CHANGE"),
 
 		// Kafka Config
 		KafkaBrokers:    getEnv("KAFKA_BROKERS", "localhost:9092"),
@@ -177,6 +197,17 @@ func Load() *Config {
 		"/user.v1.UserService/GoogleAuth":         true,
 		"/user.v1.UserService/GetGoogleAuthURL":   true,
 		"/user.v1.UserService/GoogleAuthCallback": true,
+	}
+
+	// Initialize Admin Endpoints (require specific roles)
+	// Value is a list of roles that can access the endpoint
+	cfg.AdminEndpoints = map[string][]string{
+		// User management - admin and super_admin only
+		"/user.v1.UserService/ListUsers":  {"admin", "super_admin"},
+		"/user.v1.UserService/DeleteUser": {"admin", "super_admin"},
+
+		// Session management for other users - admin only can view/revoke other users' sessions
+		// Note: Users can still manage their own sessions via the normal auth flow
 	}
 
 	return cfg

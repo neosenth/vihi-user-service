@@ -11,16 +11,13 @@ import (
 )
 
 type EmailOTPConfig struct {
-	TemplateName  string
 	FromName      string
 	FromEmail     string
-	Subject       string
 	ExpiryMinutes int
 	CompanyName   string
 }
 
 type SMSOTPConfig struct {
-	TemplateName  string
 	ExpiryMinutes int
 }
 
@@ -82,13 +79,13 @@ type EmailData struct {
 }
 
 // PublishSMSOTP publishes an SMS OTP message to Kafka
-func (p *OTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp string) error {
+func (p *OTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
 	message := SMSOTPMessage{
 		Type:         "sms",
 		MessageID:    uuid.New().String(),
 		Timestamp:    time.Now().UTC().Format(time.RFC3339),
 		Recipient:    phone,
-		TemplateName: p.smsConfig.TemplateName,
+		TemplateName: templateName,
 		Data: SMSData{
 			OTP:           otp,
 			ExpiryMinutes: p.smsConfig.ExpiryMinutes,
@@ -114,16 +111,16 @@ func (p *OTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp string) err
 }
 
 // PublishEmailOTP publishes an Email OTP message to Kafka
-func (p *OTPPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp string) error {
+func (p *OTPPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error {
 	message := EmailOTPMessage{
 		Type:         "email",
 		MessageID:    uuid.New().String(),
 		Timestamp:    time.Now().UTC().Format(time.RFC3339),
 		Recipient:    email,
-		Subject:      p.emailConfig.Subject,
+		Subject:      subject,
 		FromName:     p.emailConfig.FromName,
 		FromEmail:    p.emailConfig.FromEmail,
-		TemplateName: p.emailConfig.TemplateName,
+		TemplateName: templateName,
 		Data: EmailData{
 			OTP:           otp,
 			UserName:      userName,

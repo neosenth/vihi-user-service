@@ -19,6 +19,8 @@ type UserRepository interface {
 	GetByPhone(ctx context.Context, phone string) (*models.User, error)
 	GetByGoogleID(ctx context.Context, googleID string) (*models.User, error)
 	Update(ctx context.Context, user *models.User) error
+	UpdatePassword(ctx context.Context, userID uuid.UUID, passwordHash string) error
+	UpdateRole(ctx context.Context, userID uuid.UUID, role string) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	List(ctx context.Context, limit, offset int) ([]*models.User, error)
 	Count(ctx context.Context) (int64, error)
@@ -33,15 +35,20 @@ func NewUserRepository(db *sql.DB) UserRepository {
 }
 
 func (r *userRepository) Create(ctx context.Context, user *models.User) error {
+	// Set default role if not specified
+	if user.Role == "" {
+		user.Role = models.RoleUser
+	}
+
 	query := `
-		INSERT INTO users (id, username, email, phone, password_hash, email_verified, phone_verified, 
+		INSERT INTO users (id, username, email, phone, password_hash, role,
 		                   avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		                   auth_provider, google_id, last_username_change, username_change_count)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 	`
 	_, err := r.db.ExecContext(ctx, query,
-		user.ID, user.Username, user.Email, user.Phone, user.PasswordHash,
-		user.EmailVerified, user.PhoneVerified, user.AvatarURL, user.Bio,
+		user.ID, user.Username, user.Email, user.Phone, user.PasswordHash, user.Role,
+		user.AvatarURL, user.Bio,
 		user.FirstName, user.LastName, user.Gender, user.DateOfBirth, user.Country,
 		user.AuthProvider, user.GoogleID, user.LastUsernameChange, user.UsernameChangeCount,
 	)
@@ -50,7 +57,7 @@ func (r *userRepository) Create(ctx context.Context, user *models.User) error {
 
 func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.User, error) {
 	query := `
-		SELECT id, username, email, phone, password_hash, email_verified, phone_verified, 
+		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
 		       created_at, updated_at
@@ -63,8 +70,8 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 	var dateOfBirth sql.NullTime
 	var lastUsernameChange sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, id).Scan(
-		&user.ID, &user.Username, &email, &phone, &passwordHash,
-		&user.EmailVerified, &user.PhoneVerified, &avatarURL, &bio,
+		&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
+		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
 		&user.CreatedAt, &user.UpdatedAt,
@@ -121,7 +128,7 @@ func assignNullableStrings(user *models.User, email, phone, passwordHash, avatar
 
 func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.User, error) {
 	query := `
-		SELECT id, username, email, phone, password_hash, email_verified, phone_verified, 
+		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
 		       created_at, updated_at
@@ -133,8 +140,8 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, email).Scan(
-		&user.ID, &user.Username, &emailVal, &phone, &passwordHash,
-		&user.EmailVerified, &user.PhoneVerified, &avatarURL, &bio,
+		&user.ID, &user.Username, &emailVal, &phone, &passwordHash, &user.Role,
+		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
 		&user.CreatedAt, &user.UpdatedAt,
@@ -157,7 +164,7 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.
 
 func (r *userRepository) GetByUsername(ctx context.Context, username string) (*models.User, error) {
 	query := `
-		SELECT id, username, email, phone, password_hash, email_verified, phone_verified, 
+		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
 		       created_at, updated_at
@@ -169,8 +176,8 @@ func (r *userRepository) GetByUsername(ctx context.Context, username string) (*m
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, username).Scan(
-		&user.ID, &user.Username, &email, &phone, &passwordHash,
-		&user.EmailVerified, &user.PhoneVerified, &avatarURL, &bio,
+		&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
+		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
 		&user.CreatedAt, &user.UpdatedAt,
@@ -193,7 +200,7 @@ func (r *userRepository) GetByUsername(ctx context.Context, username string) (*m
 
 func (r *userRepository) GetByPhone(ctx context.Context, phone string) (*models.User, error) {
 	query := `
-		SELECT id, username, email, phone, password_hash, email_verified, phone_verified, 
+		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
 		       created_at, updated_at
@@ -205,8 +212,8 @@ func (r *userRepository) GetByPhone(ctx context.Context, phone string) (*models.
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, phone).Scan(
-		&user.ID, &user.Username, &email, &phoneVal, &passwordHash,
-		&user.EmailVerified, &user.PhoneVerified, &avatarURL, &bio,
+		&user.ID, &user.Username, &email, &phoneVal, &passwordHash, &user.Role,
+		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
 		&user.CreatedAt, &user.UpdatedAt,
@@ -229,7 +236,7 @@ func (r *userRepository) GetByPhone(ctx context.Context, phone string) (*models.
 
 func (r *userRepository) GetByGoogleID(ctx context.Context, googleID string) (*models.User, error) {
 	query := `
-		SELECT id, username, email, phone, password_hash, email_verified, phone_verified, 
+		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
 		       created_at, updated_at
@@ -241,8 +248,8 @@ func (r *userRepository) GetByGoogleID(ctx context.Context, googleID string) (*m
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, googleID).Scan(
-		&user.ID, &user.Username, &email, &phone, &passwordHash,
-		&user.EmailVerified, &user.PhoneVerified, &avatarURL, &bio,
+		&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
+		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleIDVal, &lastUsernameChange, &user.UsernameChangeCount,
 		&user.CreatedAt, &user.UpdatedAt,
@@ -268,17 +275,57 @@ func (r *userRepository) Update(ctx context.Context, user *models.User) error {
 		UPDATE users
 		SET username = $2, email = $3, phone = $4, avatar_url = $5, bio = $6,
 		    first_name = $7, last_name = $8, gender = $9, date_of_birth = $10, country = $11,
-		    email_verified = $12, phone_verified = $13, auth_provider = $14, google_id = $15,
-		    last_username_change = $16, username_change_count = $17, updated_at = CURRENT_TIMESTAMP
+		    auth_provider = $12, google_id = $13,
+		    last_username_change = $14, username_change_count = $15, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1
 	`
 	_, err := r.db.ExecContext(ctx, query,
 		user.ID, user.Username, user.Email, user.Phone, user.AvatarURL, user.Bio,
 		user.FirstName, user.LastName, user.Gender, user.DateOfBirth, user.Country,
-		user.EmailVerified, user.PhoneVerified, user.AuthProvider, user.GoogleID,
+		user.AuthProvider, user.GoogleID,
 		user.LastUsernameChange, user.UsernameChangeCount,
 	)
 	return err
+}
+
+func (r *userRepository) UpdatePassword(ctx context.Context, userID uuid.UUID, passwordHash string) error {
+	query := `
+		UPDATE users
+		SET password_hash = $2, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`
+	result, err := r.db.ExecContext(ctx, query, userID, passwordHash)
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
+}
+
+func (r *userRepository) UpdateRole(ctx context.Context, userID uuid.UUID, role string) error {
+	query := `
+		UPDATE users
+		SET role = $2, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`
+	result, err := r.db.ExecContext(ctx, query, userID, role)
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
 }
 
 func (r *userRepository) Delete(ctx context.Context, id uuid.UUID) error {
@@ -289,7 +336,7 @@ func (r *userRepository) Delete(ctx context.Context, id uuid.UUID) error {
 
 func (r *userRepository) List(ctx context.Context, limit, offset int) ([]*models.User, error) {
 	query := `
-		SELECT id, username, email, phone, password_hash, email_verified, phone_verified, 
+		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
 		       created_at, updated_at
@@ -310,8 +357,8 @@ func (r *userRepository) List(ctx context.Context, limit, offset int) ([]*models
 		var firstName, lastName, gender, country sql.NullString
 		var dateOfBirth, lastUsernameChange sql.NullTime
 		err := rows.Scan(
-			&user.ID, &user.Username, &email, &phone, &passwordHash,
-			&user.EmailVerified, &user.PhoneVerified, &avatarURL, &bio,
+			&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
+			&avatarURL, &bio,
 			&firstName, &lastName, &gender, &dateOfBirth, &country,
 			&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
 			&user.CreatedAt, &user.UpdatedAt,
