@@ -230,7 +230,7 @@ Message format for SMS OTP:
   "messageId": "uuid",
   "timestamp": "2024-01-06T10:00:00Z",
   "recipient": "+916302982475",
-  "templateName": "NEOSENTH_SMS_OTP",
+  "templateName": "NEOSENTH_OTP",
   "data": {
     "otp": "123456",
     "expiryMinutes": 10

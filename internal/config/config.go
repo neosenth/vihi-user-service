@@ -115,24 +115,28 @@ func Load() *Config {
 		GoogleClientSecret: getEnv("GOOGLE_CLIENT_SECRET", ""),
 
 		// Email OTP Notification Config
-		EmailOTPVerificationTemplate: getEnv("EMAIL_OTP_VERIFICATION_TEMPLATE", "NEOSENTH_OTP_EMAIL_VERIFICATION"),
-		EmailOTPSetEmailTemplate:     getEnv("EMAIL_OTP_SET_EMAIL_TEMPLATE", "NEOSENTH_OTP_EMAIL_SET_EMAIL"),
+		// All email OTPs use NEOSENTH_OTP template (consistent with vihi-comms-service)
+		// Differentiation is via subject line
+		EmailOTPVerificationTemplate: getEnv("EMAIL_OTP_VERIFICATION_TEMPLATE", "NEOSENTH_OTP"),
+		EmailOTPSetEmailTemplate:     getEnv("EMAIL_OTP_SET_EMAIL_TEMPLATE", "NEOSENTH_OTP"),
 		EmailOTPFromName:             getEnv("EMAIL_OTP_FROM_NAME", "Neosenth Auth"),
 		EmailOTPFromEmail:            getEnv("EMAIL_OTP_FROM_EMAIL", "no-reply@neosenth.com"),
-		EmailOTPSubject:              getEnv("EMAIL_OTP_SUBJECT", "Your OTP Code"),
-		EmailOTPSetEmailSubject:      getEnv("EMAIL_OTP_SET_EMAIL_SUBJECT", "Verify Your Email Address"),
+		EmailOTPSubject:              getEnv("EMAIL_OTP_SUBJECT", "Your OTP Code - NEOSENTH"),
+		EmailOTPSetEmailSubject:      getEnv("EMAIL_OTP_SET_EMAIL_SUBJECT", "Verify Your Email Address - NEOSENTH"),
 		EmailOTPExpiryMinutes:        getEnvAsInt("EMAIL_OTP_EXPIRY_MINUTES", 10),
 		EmailOTPCompanyName:          getEnv("EMAIL_OTP_COMPANY_NAME", "NEOSENTH"),
 
 		// SMS OTP Notification Config
-		SMSOTPVerificationTemplate: getEnv("SMS_OTP_VERIFICATION_TEMPLATE", "NEOSENTH_OTP_SMS_VERIFICATION"),
-		SMSOTPSetPhoneTemplate:     getEnv("SMS_OTP_SET_PHONE_TEMPLATE", "NEOSENTH_OTP_SMS_SET_PHONE"),
+		// All SMS OTPs use NEOSENTH_OTP template (consistent with vihi-comms-service)
+		SMSOTPVerificationTemplate: getEnv("SMS_OTP_VERIFICATION_TEMPLATE", "NEOSENTH_OTP"),
+		SMSOTPSetPhoneTemplate:     getEnv("SMS_OTP_SET_PHONE_TEMPLATE", "NEOSENTH_OTP"),
 		SMSOTPExpiryMinutes:        getEnvAsInt("SMS_OTP_EXPIRY_MINUTES", 10),
 
-		// Password Change OTP Templates (defaults to verification templates)
-		EmailOTPPasswordChangeTemplate: getEnv("EMAIL_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_OTP_EMAIL_PASSWORD_CHANGE"),
-		EmailOTPPasswordChangeSubject:  getEnv("EMAIL_OTP_PASSWORD_CHANGE_SUBJECT", "Password Change Verification"),
-		SMSOTPPasswordChangeTemplate:   getEnv("SMS_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_OTP_SMS_PASSWORD_CHANGE"),
+		// Password Change OTP Templates
+		// Use same NEOSENTH_OTP template for both email and SMS with different subjects
+		EmailOTPPasswordChangeTemplate: getEnv("EMAIL_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_OTP"),
+		EmailOTPPasswordChangeSubject:  getEnv("EMAIL_OTP_PASSWORD_CHANGE_SUBJECT", "Password Change Verification - NEOSENTH"),
+		SMSOTPPasswordChangeTemplate:   getEnv("SMS_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_OTP"),
 
 		// Kafka Config
 		KafkaBrokers:    getEnv("KAFKA_BROKERS", "localhost:9092"),
