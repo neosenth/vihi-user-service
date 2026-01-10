@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -436,6 +437,7 @@ func (s *UserService) GetFollowing(ctx context.Context, userID uuid.UUID, limit,
 // Logic:
 // - If an unexpired, unverified OTP exists → resend same OTP (with cooldown between resends)
 // - Only generate new OTP if the existing one is expired or was successfully verified
+// - When creating new OTP, old unverified OTPs are automatically invalidated
 func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool, int64, error) {
 	// Validate phone format (E.164)
 	phone = strings.TrimSpace(phone)
@@ -443,62 +445,43 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 		return false, 0, errutil.NewInvalidArgumentError(ctx, "phone must be in E.164 format", map[string]string{"phone": "must start with +"})
 	}
 
-	// Check rate limits - get recent OTPs in last 10 minutes
-	recentOTPs, err := s.phoneOTPRepo.GetRecentByPhone(ctx, phone, 10*time.Minute)
+	// Check for existing valid OTP (unexpired and unverified)
+	existingOTP, err := s.phoneOTPRepo.GetLatestByPhone(ctx, phone)
 	if err != nil && err != errutil.ErrNotFound {
 		return false, 0, err
 	}
 
-	// Rate limit: max 3 OTPs per 10 minutes (only counts NEW OTPs, not resends)
-	// This is checked later when generating new OTP
-
-	// Check if there's an existing valid OTP (unexpired and unverified)
-	// If so, resend the same OTP instead of generating a new one
-	if len(recentOTPs) > 0 {
-		lastOTP := recentOTPs[0] // Most recent OTP
-
-		// If OTP is not expired AND not already verified, resend same OTP
-		if lastOTP.ExpiresAt.After(time.Now()) && lastOTP.VerifiedAt == nil {
-			// Use LastSentAt for cooldown check (not CreatedAt)
-			timeSinceLastSent := time.Since(lastOTP.LastSentAt)
-
-			// Check cooldown - must wait between resends
-			if timeSinceLastSent < s.config.OTPCooldown {
-				retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
-				if retryAfter < 1 {
-					retryAfter = 1
-				}
-				// OTP NOT sent - cooldown active, must wait
-				return false, retryAfter, nil
+	// If there's a valid unexpired, unverified OTP, resend it
+	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
+		// Check cooldown before resending
+		timeSinceLastSent := time.Since(existingOTP.LastSentAt)
+		if timeSinceLastSent < s.config.OTPCooldown {
+			retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
 			}
-
-			// Cooldown passed - resend the same OTP
-			if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, lastOTP.Code, s.config.SMSOTPVerificationTemplate); err != nil {
-				return false, 0, err
-			}
-
-			// Update last_sent_at timestamp
-			if err := s.phoneOTPRepo.UpdateLastSentAt(ctx, lastOTP.ID); err != nil {
-				// Log but don't fail - OTP was already sent
-				// In production, you might want to handle this differently
-			}
-
-			// OTP resent successfully, return cooldown period
-			return true, int64(s.config.OTPCooldown.Seconds()), nil
+			return false, retryAfter, nil
 		}
+
+		// Cooldown passed - resend the same OTP
+		if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.SMSOTPVerificationTemplate); err != nil {
+			return false, 0, err
+		}
+
+		// Update last_sent_at timestamp
+		s.phoneOTPRepo.UpdateLastSentAt(ctx, existingOTP.ID)
+
+		return true, int64(s.config.OTPCooldown.Seconds()), nil
 	}
 
 	// No valid OTP exists (expired or verified) - generate a new one
-	// First check rate limit for NEW OTP generation
-	if len(recentOTPs) >= 3 {
-		// Calculate retry after seconds based on oldest OTP in the window
-		oldestOTP := recentOTPs[len(recentOTPs)-1]
-		retryAfter := int64(10*60 - time.Since(oldestOTP.CreatedAt).Seconds())
-		if retryAfter < 0 {
-			retryAfter = 0
-		}
-		// OTP NOT sent - rate limited
-		return false, retryAfter, nil
+	// Rate limit: max 5 OTP requests per 10 minutes
+	recentCount, err := s.phoneOTPRepo.CountRecentByPhone(ctx, phone, 10*time.Minute)
+	if err != nil {
+		return false, 0, err
+	}
+	if recentCount >= 5 {
+		return false, 600, errutil.NewRateLimitError(ctx, "too many OTP requests, please try again later", 600)
 	}
 
 	// Generate new OTP
@@ -507,7 +490,7 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 		return false, 0, err
 	}
 
-	// Create phone login OTP
+	// Create phone login OTP and invalidate all previous unverified OTPs
 	now := time.Now()
 	otpModel := &models.PhoneLoginOTP{
 		ID:         uuid.New(),
@@ -519,7 +502,7 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 		CreatedAt:  now,
 	}
 
-	if err := s.phoneOTPRepo.Create(ctx, otpModel); err != nil {
+	if err := s.phoneOTPRepo.CreateAndInvalidatePrevious(ctx, otpModel); err != nil {
 		return false, 0, err
 	}
 
@@ -1003,8 +986,8 @@ func (s *UserService) LinkGoogleAccount(ctx context.Context, userID uuid.UUID, i
 // Returns (sent bool, retryAfterSeconds int64, isChange bool, error)
 // isChange is true if user already has an email (changing), false if adding new email
 func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, email string) (bool, int64, bool, error) {
-	// Validate email format
-	email = strings.TrimSpace(email)
+	// Validate email format and normalize to lowercase
+	email = strings.ToLower(strings.TrimSpace(email))
 	if email == "" {
 		return false, 0, false, errutil.NewInvalidArgumentError(ctx, "email cannot be empty", nil)
 	}
@@ -1034,19 +1017,18 @@ func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, em
 
 	otpType := "set_email"
 
-	// Check for existing valid OTP for this user+type
+	// Check for existing valid OTP for this user+type+email
 	existingOTP, err := s.otpRepo.GetLatestByUserAndType(ctx, userID, otpType)
 	if err != nil && err != errutil.ErrNotFound {
 		return false, 0, isChange, err
 	}
 
-	// If there's a valid unexpired OTP with matching email, check cooldown and resend
+	// If there's a valid unexpired OTP with matching email, resend it
 	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
-		// Check if metadata matches the email
-		if existingOTP.Metadata != nil && s.getMetadataValue(*existingOTP.Metadata, "email") == email {
+		// Check if metadata matches the email (case-insensitive)
+		if existingOTP.Metadata != nil && strings.EqualFold(s.getMetadataValue(*existingOTP.Metadata, "email"), email) {
+			// Check cooldown before resending
 			timeSinceLastSent := time.Since(existingOTP.LastSentAt)
-
-			// Check cooldown
 			if timeSinceLastSent < s.config.OTPCooldown {
 				retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
 				if retryAfter < 1 {
@@ -1061,27 +1043,20 @@ func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, em
 			}
 
 			// Update last_sent_at
-			if err := s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID); err != nil {
-				// Log but don't fail - OTP was already sent
-			}
+			s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID)
 
 			return true, int64(s.config.OTPCooldown.Seconds()), isChange, nil
 		}
 	}
 
-	// Rate limit: check recent OTPs (max 3 per 10 minutes)
-	recentOTPs, err := s.otpRepo.GetRecentByUserAndType(ctx, userID, otpType, 10*time.Minute)
-	if err != nil && err != errutil.ErrNotFound {
+	// No valid OTP exists (expired or different email) - create new one
+	// Rate limit: max 5 OTP requests per 10 minutes
+	recentCount, err := s.otpRepo.CountRecentByUserAndType(ctx, userID, otpType, 10*time.Minute)
+	if err != nil {
 		return false, 0, isChange, err
 	}
-
-	if len(recentOTPs) >= 3 {
-		oldestOTP := recentOTPs[len(recentOTPs)-1]
-		retryAfter := int64(10*60 - time.Since(oldestOTP.CreatedAt).Seconds())
-		if retryAfter < 0 {
-			retryAfter = 0
-		}
-		return false, retryAfter, isChange, nil
+	if recentCount >= 5 {
+		return false, 600, isChange, errutil.NewRateLimitError(ctx, "too many OTP requests, please try again later", 600)
 	}
 
 	// Generate new OTP
@@ -1090,10 +1065,11 @@ func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, em
 		return false, 0, isChange, err
 	}
 
-	// Create metadata JSON with email
-	metadata := `{"email":"` + email + `"}`
+	// Create metadata JSON with email (lowercase for consistency)
+	metadataBytes, _ := json.Marshal(map[string]string{"email": email})
+	metadata := string(metadataBytes)
 
-	// Create OTP
+	// Create OTP and invalidate all previous unverified OTPs for this user+type
 	now := time.Now()
 	otpModel := &models.OTP{
 		ID:         uuid.New(),
@@ -1107,7 +1083,7 @@ func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, em
 		LastSentAt: now,
 	}
 
-	if err := s.otpRepo.Create(ctx, otpModel); err != nil {
+	if err := s.otpRepo.CreateAndInvalidatePrevious(ctx, otpModel); err != nil {
 		return false, 0, isChange, err
 	}
 
@@ -1121,7 +1097,8 @@ func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, em
 
 // ConfirmSetEmail verifies the OTP and sets the email address
 func (s *UserService) ConfirmSetEmail(ctx context.Context, userID uuid.UUID, email, code string) (*models.User, error) {
-	email = strings.TrimSpace(email)
+	// Normalize email to lowercase (must match InitiateSetEmail)
+	email = strings.ToLower(strings.TrimSpace(email))
 	otpType := "set_email"
 
 	// Get OTP
@@ -1146,11 +1123,17 @@ func (s *UserService) ConfirmSetEmail(ctx context.Context, userID uuid.UUID, ema
 	}
 
 	// Verify the email matches what was requested (from metadata)
+	// Use case-insensitive comparison for backwards compatibility with existing OTPs
 	storedEmail := ""
 	if otpModel.Metadata != nil {
 		storedEmail = s.getMetadataValue(*otpModel.Metadata, "email")
 	}
-	if storedEmail != email {
+
+	if storedEmail == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "OTP metadata is missing or invalid, please request a new OTP", nil)
+	}
+
+	if !strings.EqualFold(storedEmail, email) {
 		return nil, errutil.NewInvalidArgumentError(ctx, "email does not match the OTP request", nil)
 	}
 
@@ -1221,19 +1204,18 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 
 	otpType := "set_phone"
 
-	// Check for existing valid OTP for this user+type
+	// Check for existing valid OTP for this user+type+phone
 	existingOTP, err := s.otpRepo.GetLatestByUserAndType(ctx, userID, otpType)
 	if err != nil && err != errutil.ErrNotFound {
 		return false, 0, isChange, err
 	}
 
-	// If there's a valid unexpired OTP with matching phone, check cooldown and resend
+	// If there's a valid unexpired OTP with matching phone, resend it
 	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
 		// Check if metadata matches the phone
 		if existingOTP.Metadata != nil && s.getMetadataValue(*existingOTP.Metadata, "phone") == phone {
+			// Check cooldown before resending
 			timeSinceLastSent := time.Since(existingOTP.LastSentAt)
-
-			// Check cooldown
 			if timeSinceLastSent < s.config.OTPCooldown {
 				retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
 				if retryAfter < 1 {
@@ -1248,27 +1230,20 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 			}
 
 			// Update last_sent_at
-			if err := s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID); err != nil {
-				// Log but don't fail - OTP was already sent
-			}
+			s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID)
 
 			return true, int64(s.config.OTPCooldown.Seconds()), isChange, nil
 		}
 	}
 
-	// Rate limit: check recent OTPs (max 3 per 10 minutes)
-	recentOTPs, err := s.otpRepo.GetRecentByUserAndType(ctx, userID, otpType, 10*time.Minute)
-	if err != nil && err != errutil.ErrNotFound {
+	// No valid OTP exists (expired or different phone) - create new one
+	// Rate limit: max 5 OTP requests per 10 minutes
+	recentCount, err := s.otpRepo.CountRecentByUserAndType(ctx, userID, otpType, 10*time.Minute)
+	if err != nil {
 		return false, 0, isChange, err
 	}
-
-	if len(recentOTPs) >= 3 {
-		oldestOTP := recentOTPs[len(recentOTPs)-1]
-		retryAfter := int64(10*60 - time.Since(oldestOTP.CreatedAt).Seconds())
-		if retryAfter < 0 {
-			retryAfter = 0
-		}
-		return false, retryAfter, isChange, nil
+	if recentCount >= 5 {
+		return false, 600, isChange, errutil.NewRateLimitError(ctx, "too many OTP requests, please try again later", 600)
 	}
 
 	// Generate new OTP
@@ -1278,9 +1253,10 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 	}
 
 	// Create metadata JSON with phone
-	metadata := `{"phone":"` + phone + `"}`
+	metadataBytes, _ := json.Marshal(map[string]string{"phone": phone})
+	metadata := string(metadataBytes)
 
-	// Create OTP
+	// Create OTP and invalidate all previous unverified OTPs for this user+type
 	now := time.Now()
 	otpModel := &models.OTP{
 		ID:         uuid.New(),
@@ -1294,7 +1270,7 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 		LastSentAt: now,
 	}
 
-	if err := s.otpRepo.Create(ctx, otpModel); err != nil {
+	if err := s.otpRepo.CreateAndInvalidatePrevious(ctx, otpModel); err != nil {
 		return false, 0, isChange, err
 	}
 
@@ -1410,11 +1386,10 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 		return false, 0, "", err
 	}
 
-	// If there's a valid unexpired OTP, check cooldown and resend
+	// If there's a valid unexpired OTP, resend it
 	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
+		// Check cooldown before resending
 		timeSinceLastSent := time.Since(existingOTP.LastSentAt)
-
-		// Check cooldown
 		if timeSinceLastSent < s.config.OTPCooldown {
 			retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
 			if retryAfter < 1 {
@@ -1435,26 +1410,19 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 		}
 
 		// Update last_sent_at
-		if err := s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID); err != nil {
-			// Log but don't fail
-		}
+		s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID)
 
 		return true, int64(s.config.OTPCooldown.Seconds()), maskedRecipient, nil
 	}
 
-	// Rate limit: check recent OTPs (max 3 per 10 minutes)
-	recentOTPs, err := s.otpRepo.GetRecentByUserAndType(ctx, userID, otpType, 10*time.Minute)
-	if err != nil && err != errutil.ErrNotFound {
+	// No valid OTP exists (expired or none) - create new one
+	// Rate limit: max 5 OTP requests per 10 minutes
+	recentCount, err := s.otpRepo.CountRecentByUserAndType(ctx, userID, otpType, 10*time.Minute)
+	if err != nil {
 		return false, 0, "", err
 	}
-
-	if len(recentOTPs) >= 3 {
-		oldestOTP := recentOTPs[len(recentOTPs)-1]
-		retryAfter := int64(10*60 - time.Since(oldestOTP.CreatedAt).Seconds())
-		if retryAfter < 0 {
-			retryAfter = 0
-		}
-		return false, retryAfter, maskedRecipient, nil
+	if recentCount >= 5 {
+		return false, 600, maskedRecipient, errutil.NewRateLimitError(ctx, "too many OTP requests, please try again later", 600)
 	}
 
 	// Generate new OTP
@@ -1463,7 +1431,7 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 		return false, 0, "", err
 	}
 
-	// Create OTP
+	// Create OTP and invalidate all previous unverified OTPs for this user+type
 	now := time.Now()
 	otpModel := &models.OTP{
 		ID:         uuid.New(),
@@ -1476,7 +1444,7 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 		LastSentAt: now,
 	}
 
-	if err := s.otpRepo.Create(ctx, otpModel); err != nil {
+	if err := s.otpRepo.CreateAndInvalidatePrevious(ctx, otpModel); err != nil {
 		return false, 0, "", err
 	}
 
@@ -1563,18 +1531,12 @@ func maskPhone(phone string) string {
 // getMetadataValue extracts a value from a JSON metadata string
 // Simple implementation for common use cases like {"key":"value"}
 func (s *UserService) getMetadataValue(metadata, key string) string {
-	// Simple JSON parsing for {"key":"value"} format
-	searchKey := `"` + key + `":"`
-	startIdx := strings.Index(metadata, searchKey)
-	if startIdx == -1 {
+	// Parse JSON properly
+	var data map[string]string
+	if err := json.Unmarshal([]byte(metadata), &data); err != nil {
 		return ""
 	}
-	startIdx += len(searchKey)
-	endIdx := strings.Index(metadata[startIdx:], `"`)
-	if endIdx == -1 {
-		return ""
-	}
-	return metadata[startIdx : startIdx+endIdx]
+	return data[key]
 }
 
 // ============================================================================
@@ -1608,33 +1570,68 @@ func (s *UserService) InitiateForgotPassword(ctx context.Context, identifier str
 		return maskContact(identifier), 0, nil
 	}
 
-	// Check for existing OTP and cooldown
-	lastOTP, _ := s.otpRepo.GetLatestByUserAndType(ctx, user.ID, "password_reset")
-	if lastOTP != nil {
-		// Check cooldown
-		cooldownRemaining := time.Until(lastOTP.LastSentAt.Add(s.config.OTPCooldown))
-		if cooldownRemaining > 0 {
-			return maskContact(identifier), int64(cooldownRemaining.Seconds()), nil
+	otpType := "password_reset"
+
+	// Check for existing valid OTP for this user+type
+	existingOTP, _ := s.otpRepo.GetLatestByUserAndType(ctx, user.ID, otpType)
+
+	// If there's a valid unexpired OTP, resend it
+	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
+		// Check cooldown before resending
+		timeSinceLastSent := time.Since(existingOTP.LastSentAt)
+		if timeSinceLastSent < s.config.OTPCooldown {
+			retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			return maskContact(identifier), retryAfter, nil
 		}
+
+		// Resend the same OTP
+		if channel == "email" && user.Email != nil {
+			userName := user.Username
+			if user.FirstName != nil {
+				userName = *user.FirstName
+			}
+			s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, userName, existingOTP.Code,
+				s.config.EmailOTPPasswordChangeTemplate, s.config.EmailOTPPasswordChangeSubject)
+		} else if channel == "sms" && user.Phone != nil {
+			s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, existingOTP.Code, s.config.SMSOTPPasswordChangeTemplate)
+		}
+
+		// Update last_sent_at
+		s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID)
+
+		return maskContact(identifier), 0, nil
+	}
+
+	// No valid OTP exists (expired or none) - create new one
+	// Rate limit: max 5 OTP requests per 10 minutes
+	recentCount, err := s.otpRepo.CountRecentByUserAndType(ctx, user.ID, otpType, 10*time.Minute)
+	if err != nil {
+		return maskContact(identifier), 0, nil // Don't reveal rate limit errors
+	}
+	if recentCount >= 5 {
+		return maskContact(identifier), 600, nil // Silent rate limit
 	}
 
 	// Generate OTP
 	code, _ := otp.GenerateNumericOTP(6)
 	expiresAt := time.Now().Add(s.config.OTPExpiry)
 
-	// Create or update OTP
+	// Create OTP and invalidate all previous unverified OTPs for this user+type
 	otpRecord := &models.OTP{
 		ID:         uuid.New(),
 		UserID:     user.ID,
 		Code:       code,
-		Type:       "password_reset",
+		Type:       otpType,
 		Channel:    channel,
 		ExpiresAt:  expiresAt,
 		LastSentAt: time.Now(),
 		CreatedAt:  time.Now(),
 	}
 
-	if err := s.otpRepo.Create(ctx, otpRecord); err != nil {
+	if err := s.otpRepo.CreateAndInvalidatePrevious(ctx, otpRecord); err != nil {
 		return "", 0, err
 	}
 
@@ -1825,7 +1822,8 @@ func (s *UserService) CheckUsernameAvailability(ctx context.Context, usernameStr
 }
 
 func (s *UserService) CheckEmailAvailability(ctx context.Context, email string) (bool, string, error) {
-	// Basic email validation
+	// Normalize and validate email
+	email = strings.ToLower(strings.TrimSpace(email))
 	if !strings.Contains(email, "@") || !strings.Contains(email, ".") {
 		return false, "invalid email format", nil
 	}

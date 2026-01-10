@@ -14,13 +14,20 @@ import (
 
 type OTPRepository interface {
 	Create(ctx context.Context, otp *models.OTP) error
+	// CreateAndInvalidatePrevious creates a new OTP and deletes all previous unverified OTPs for the same user+type
+	// This ensures only ONE active OTP exists per user per type (industry standard)
+	CreateAndInvalidatePrevious(ctx context.Context, otp *models.OTP) error
 	GetByCode(ctx context.Context, userID uuid.UUID, code string, otpType string) (*models.OTP, error)
 	GetLatestByUserAndType(ctx context.Context, userID uuid.UUID, otpType string) (*models.OTP, error)
 	GetRecentByUserAndType(ctx context.Context, userID uuid.UUID, otpType string, within time.Duration) ([]*models.OTP, error)
+	// InvalidatePreviousOTPs deletes all unverified OTPs for a user+type (used when creating new OTP)
+	InvalidatePreviousOTPs(ctx context.Context, userID uuid.UUID, otpType string) error
 	IncrementAttempts(ctx context.Context, id uuid.UUID) error
 	UpdateLastSentAt(ctx context.Context, id uuid.UUID) error
 	Verify(ctx context.Context, id uuid.UUID) error
 	DeleteExpired(ctx context.Context) error
+	// CountRecentByUserAndType counts OTPs created within a time window (for rate limiting)
+	CountRecentByUserAndType(ctx context.Context, userID uuid.UUID, otpType string, within time.Duration) (int, error)
 }
 
 type otpRepository struct {
@@ -39,6 +46,49 @@ func (r *otpRepository) Create(ctx context.Context, otp *models.OTP) error {
 	_, err := r.db.ExecContext(ctx, query,
 		otp.ID, otp.UserID, otp.Code, otp.Type, otp.Channel, otp.Metadata, otp.Attempts, otp.ExpiresAt, otp.LastSentAt,
 	)
+	return err
+}
+
+// CreateAndInvalidatePrevious creates a new OTP after invalidating all previous unverified OTPs
+// This is the recommended method to use - ensures only ONE active OTP per user per type
+func (r *otpRepository) CreateAndInvalidatePrevious(ctx context.Context, otp *models.OTP) error {
+	// Start a transaction for atomicity
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// Delete all previous unverified OTPs for this user+type
+	deleteQuery := `
+		DELETE FROM otps 
+		WHERE user_id = $1 AND type = $2 AND verified_at IS NULL
+	`
+	if _, err := tx.ExecContext(ctx, deleteQuery, otp.UserID, otp.Type); err != nil {
+		return err
+	}
+
+	// Create the new OTP
+	insertQuery := `
+		INSERT INTO otps (id, user_id, code, type, channel, metadata, attempts, expires_at, last_sent_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	`
+	if _, err := tx.ExecContext(ctx, insertQuery,
+		otp.ID, otp.UserID, otp.Code, otp.Type, otp.Channel, otp.Metadata, otp.Attempts, otp.ExpiresAt, otp.LastSentAt,
+	); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+// InvalidatePreviousOTPs deletes all unverified OTPs for a user+type
+func (r *otpRepository) InvalidatePreviousOTPs(ctx context.Context, userID uuid.UUID, otpType string) error {
+	query := `
+		DELETE FROM otps 
+		WHERE user_id = $1 AND type = $2 AND verified_at IS NULL
+	`
+	_, err := r.db.ExecContext(ctx, query, userID, otpType)
 	return err
 }
 
@@ -205,4 +255,18 @@ func (r *otpRepository) DeleteExpired(ctx context.Context) error {
 	query := `DELETE FROM otps WHERE expires_at < CURRENT_TIMESTAMP`
 	_, err := r.db.ExecContext(ctx, query)
 	return err
+}
+
+// CountRecentByUserAndType counts OTPs created within a time window (for rate limiting)
+// This counts ALL OTPs (including verified ones) to prevent abuse
+func (r *otpRepository) CountRecentByUserAndType(ctx context.Context, userID uuid.UUID, otpType string, within time.Duration) (int, error) {
+	query := `
+		SELECT COUNT(*) 
+		FROM otps 
+		WHERE user_id = $1 AND type = $2 AND created_at > $3
+	`
+	since := time.Now().Add(-within)
+	var count int
+	err := r.db.QueryRowContext(ctx, query, userID, otpType, since).Scan(&count)
+	return count, err
 }
