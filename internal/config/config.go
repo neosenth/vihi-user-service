@@ -28,12 +28,13 @@ type Config struct {
 	DBConnMaxLifetime time.Duration
 
 	// Redis
-	RedisMode          string
-	RedisAddr          string
-	RedisSentinelAddrs []string
-	RedisMasterName    string
-	RedisPassword      string
-	RedisKeyPrefix     string
+	RedisMode            string
+	RedisAddr            string
+	RedisSentinelAddrs   []string
+	RedisMasterName      string
+	RedisPassword        string
+	RedisSentinelPassword string
+	RedisKeyPrefix       string
 
 	// Auth
 	JWTSecret          string
@@ -132,12 +133,13 @@ func Load() *Config {
 		DBMaxIdleConns:    getEnvAsInt("DB_MAX_IDLE_CONNS", 25),
 		DBConnMaxLifetime: getEnvAsDuration("DB_CONN_MAX_LIFETIME", 5*time.Minute),
 
-		RedisMode:          redisMode,
-		RedisAddr:          redisAddr,
-		RedisSentinelAddrs: sentinelAddrs,
-		RedisMasterName:    getEnv("REDIS_MASTER_NAME", "mymaster"),
-		RedisPassword:      getEnv("REDIS_PASSWORD", ""),
-		RedisKeyPrefix:     getEnv("REDIS_KEY_PREFIX", "user-service"),
+		RedisMode:            redisMode,
+		RedisAddr:            redisAddr,
+		RedisSentinelAddrs:   sentinelAddrs,
+		RedisMasterName:      getEnv("REDIS_MASTER_NAME", "mymaster"),
+		RedisPassword:        getEnv("REDIS_PASSWORD", ""),
+		RedisSentinelPassword: getEnv("REDIS_SENTINEL_PASSWORD", ""),
+		RedisKeyPrefix:       getEnv("REDIS_KEY_PREFIX", "user-service"),
 
 		JWTSecret:          getEnv("JWT_SECRET", "your-secret-key-change-in-production"),
 		AccessTokenExpiry:  getEnvAsDuration("ACCESS_TOKEN_EXPIRY", 15*time.Minute),
