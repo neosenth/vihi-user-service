@@ -37,22 +37,42 @@ func main() {
 	cfg := config.Load()
 
 	// Initialize Redis for rate limiting
-	redisClient := redis.NewClient(&redis.Options{
-		Addr: cfg.RedisURL,
-	})
+	var redisClient *redis.Client
+	redisCtx, redisCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer redisCancel()
+
+	if cfg.RedisMode == "sentinel" {
+		// Sentinel mode
+		if len(cfg.RedisSentinelAddrs) == 0 {
+			log.Fatalf("REDIS_SENTINEL_ADDRS is required when REDIS_MODE=sentinel")
+		}
+		redisClient = redis.NewFailoverClient(&redis.FailoverOptions{
+			MasterName:    cfg.RedisMasterName,
+			SentinelAddrs: cfg.RedisSentinelAddrs,
+			Password:      cfg.RedisPassword,
+			DB:            0,
+		})
+		log.Printf("Initialized Redis client in sentinel mode (master: %s, sentinels: %v)", cfg.RedisMasterName, cfg.RedisSentinelAddrs)
+	} else {
+		// Standalone mode
+		redisClient = redis.NewClient(&redis.Options{
+			Addr:     cfg.RedisAddr,
+			Password: cfg.RedisPassword,
+			DB:       0,
+		})
+		log.Printf("Initialized Redis client in standalone mode (addr: %s)", cfg.RedisAddr)
+	}
 	defer redisClient.Close()
 
 	// Ping Redis to ensure connection
-	redisCtx, redisCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := redisClient.Ping(redisCtx).Err(); err != nil {
 		log.Printf("Warning: Failed to connect to Redis: %v. Rate limiting will be disabled.", err)
 	} else {
 		log.Println("Successfully connected to Redis")
 	}
-	redisCancel()
 
 	// Initialize rate limiter
-	limiter := ratelimit.NewLimiter(redisClient)
+	limiter := ratelimit.NewLimiter(redisClient, cfg.RedisKeyPrefix)
 
 	var userRepo repository.UserRepository
 	var sessionRepo repository.SessionRepository

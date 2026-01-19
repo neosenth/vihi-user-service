@@ -10,20 +10,24 @@ import (
 
 // Limiter handles rate limiting logic using Redis
 type Limiter struct {
-	client *redis.Client
+	client    *redis.Client
+	keyPrefix string
 }
 
 // NewLimiter creates a new Redis-based rate limiter
-func NewLimiter(client *redis.Client) *Limiter {
-	return &Limiter{client: client}
+func NewLimiter(client *redis.Client, keyPrefix string) *Limiter {
+	return &Limiter{
+		client:    client,
+		keyPrefix: keyPrefix,
+	}
 }
 
 // Allow checks if a key (e.g., user ID or email) has exceeded the limit
 // limit: number of allowed requests
 // window: time duration for the limit
 func (l *Limiter) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error) {
-	// Format: ratelimit:user_service:<key>
-	redisKey := fmt.Sprintf("ratelimit:user_service:%s", key)
+	// Format: ratelimit:<service-prefix>:<key>
+	redisKey := fmt.Sprintf("ratelimit:%s:%s", l.keyPrefix, key)
 
 	// Use a pipeline to increment and set expiration in one round trip
 	pipe := l.client.Pipeline()
@@ -45,7 +49,7 @@ func (l *Limiter) Allow(ctx context.Context, key string, limit int, window time.
 
 // GetRemaining returns how many requests are left for a key
 func (l *Limiter) GetRemaining(ctx context.Context, key string, limit int) (int, error) {
-	redisKey := fmt.Sprintf("ratelimit:user_service:%s", key)
+	redisKey := fmt.Sprintf("ratelimit:%s:%s", l.keyPrefix, key)
 	count, err := l.client.Get(ctx, redisKey).Int64()
 	if err == redis.Nil {
 		return limit, nil

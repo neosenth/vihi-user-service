@@ -1,9 +1,11 @@
 package config
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -26,7 +28,12 @@ type Config struct {
 	DBConnMaxLifetime time.Duration
 
 	// Redis
-	RedisURL string
+	RedisMode          string
+	RedisAddr          string
+	RedisSentinelAddrs []string
+	RedisMasterName    string
+	RedisPassword      string
+	RedisKeyPrefix     string
 
 	// Auth
 	JWTSecret          string
@@ -89,16 +96,48 @@ func Load() *Config {
 		log.Println("No .env file found, relying on environment variables")
 	}
 
+	// Construct DATABASE_URL from separate environment variables if not provided directly
+	databaseURL := getEnv("DATABASE_URL", "")
+	if databaseURL == "" {
+		// Build from separate components
+		dbHost := getEnv("DB_HOST", "localhost")
+		dbPort := getEnv("DB_PORT", "5432")
+		dbName := getEnv("DB_NAME", "vihi_db")
+		dbUser := getEnv("DB_USER", "vihi")
+		dbPassword := getEnv("DB_PASSWORD", "vihi123")
+		dbSSLMode := getEnv("DB_SSLMODE", "disable")
+		databaseURL = fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s",
+			dbUser, dbPassword, dbHost, dbPort, dbName, dbSSLMode)
+	}
+
+	// Redis configuration
+	redisMode := getEnv("REDIS_MODE", "standalone")
+	redisAddr := getEnv("REDIS_ADDR", "localhost:6379")
+	sentinelAddrsStr := getEnv("REDIS_SENTINEL_ADDRS", "")
+	var sentinelAddrs []string
+	if sentinelAddrsStr != "" {
+		sentinelAddrs = strings.Split(sentinelAddrsStr, ",")
+		// Trim whitespace from each address
+		for i, addr := range sentinelAddrs {
+			sentinelAddrs[i] = strings.TrimSpace(addr)
+		}
+	}
+
 	cfg := &Config{
 		Port:            getEnv("PORT", "8081"),
 		ShutdownTimeout: getEnvAsDuration("SHUTDOWN_TIMEOUT", 10*time.Second),
 
-		DatabaseURL:       getEnv("DATABASE_URL", "postgres://vihi:vihi123@localhost:5432/vihi_db?sslmode=disable"),
+		DatabaseURL:       databaseURL,
 		DBMaxOpenConns:    getEnvAsInt("DB_MAX_OPEN_CONNS", 25),
 		DBMaxIdleConns:    getEnvAsInt("DB_MAX_IDLE_CONNS", 25),
 		DBConnMaxLifetime: getEnvAsDuration("DB_CONN_MAX_LIFETIME", 5*time.Minute),
 
-		RedisURL: getEnv("REDIS_URL", "localhost:6379"),
+		RedisMode:          redisMode,
+		RedisAddr:          redisAddr,
+		RedisSentinelAddrs: sentinelAddrs,
+		RedisMasterName:    getEnv("REDIS_MASTER_NAME", "mymaster"),
+		RedisPassword:      getEnv("REDIS_PASSWORD", ""),
+		RedisKeyPrefix:     getEnv("REDIS_KEY_PREFIX", "user-service"),
 
 		JWTSecret:          getEnv("JWT_SECRET", "your-secret-key-change-in-production"),
 		AccessTokenExpiry:  getEnvAsDuration("ACCESS_TOKEN_EXPIRY", 15*time.Minute),
