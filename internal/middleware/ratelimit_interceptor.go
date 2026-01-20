@@ -16,7 +16,7 @@ func NewRateLimitInterceptor(limiter *ratelimit.Limiter, cfg *config.Config) con
 	interceptor := func(next connect.UnaryFunc) connect.UnaryFunc {
 		return connect.UnaryFunc(func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 			procedure := req.Spec().Procedure
-			rlConfig, exists := cfg.RateLimits[procedure]
+			rlConfig, exists := cfg.Service.RateLimits[procedure]
 			if !exists {
 				return next(ctx, req)
 			}

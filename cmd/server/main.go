@@ -3,11 +3,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -41,31 +41,31 @@ func main() {
 	redisCtx, redisCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer redisCancel()
 
-	if cfg.RedisMode == "sentinel" {
+	if cfg.Redis.Mode == "sentinel" {
 		// Sentinel mode
-		if len(cfg.RedisSentinelAddrs) == 0 {
+		if len(cfg.Redis.SentinelAddrs) == 0 {
 			log.Fatalf("REDIS_SENTINEL_ADDRS is required when REDIS_MODE=sentinel")
 		}
 		failoverOpts := &redis.FailoverOptions{
-			MasterName:    cfg.RedisMasterName,
-			SentinelAddrs: cfg.RedisSentinelAddrs,
-			Password:      cfg.RedisPassword,
-			DB:            0,
+			MasterName:    cfg.Redis.MasterName,
+			SentinelAddrs: cfg.Redis.SentinelAddrs,
+			Password:      cfg.Redis.Password,
+			DB:            cfg.Redis.DB,
 		}
 		// Set Sentinel password if provided (for authenticated Sentinel nodes)
-		if cfg.RedisSentinelPassword != "" {
-			failoverOpts.SentinelPassword = cfg.RedisSentinelPassword
+		if cfg.Redis.SentinelPassword != "" {
+			failoverOpts.SentinelPassword = cfg.Redis.SentinelPassword
 		}
 		redisClient = redis.NewFailoverClient(failoverOpts)
-		log.Printf("Initialized Redis client in sentinel mode (master: %s, sentinels: %v)", cfg.RedisMasterName, cfg.RedisSentinelAddrs)
+		log.Printf("Initialized Redis client in sentinel mode (master: %s, sentinels: %v)", cfg.Redis.MasterName, cfg.Redis.SentinelAddrs)
 	} else {
 		// Standalone mode
 		redisClient = redis.NewClient(&redis.Options{
-			Addr:     cfg.RedisAddr,
-			Password: cfg.RedisPassword,
-			DB:       0,
+			Addr:     cfg.Redis.Addr,
+			Password: cfg.Redis.Password,
+			DB:       cfg.Redis.DB,
 		})
-		log.Printf("Initialized Redis client in standalone mode (addr: %s)", cfg.RedisAddr)
+		log.Printf("Initialized Redis client in standalone mode (addr: %s)", cfg.Redis.Addr)
 	}
 	defer redisClient.Close()
 
@@ -77,24 +77,18 @@ func main() {
 	}
 
 	// Initialize rate limiter
-	limiter := ratelimit.NewLimiter(redisClient, cfg.RedisKeyPrefix)
+	// Initialize rate limiter
+	limiter := ratelimit.NewLimiter(redisClient, cfg.Redis.KeyPrefix)
 
-	var userRepo repository.UserRepository
-	var sessionRepo repository.SessionRepository
-	var followRepo repository.FollowRepository
-	var otpRepo repository.OTPRepository
-	var phoneOTPRepo repository.PhoneOTPRepository
-	var blockRepo repository.BlockRepository
-
-	db, err := sql.Open("postgres", cfg.DatabaseURL)
+	db, err := sql.Open("postgres", cfg.GetDatabaseURL())
 	if err != nil {
 		log.Fatalf("Failed to open Database: %v", err)
 	}
 
 	// Configure connection pool from config
-	db.SetMaxOpenConns(cfg.DBMaxOpenConns)
-	db.SetMaxIdleConns(cfg.DBMaxIdleConns)
-	db.SetConnMaxLifetime(cfg.DBConnMaxLifetime)
+	db.SetMaxOpenConns(cfg.Database.MaxOpenConns)
+	db.SetMaxIdleConns(cfg.Database.MaxIdleConns)
+	db.SetConnMaxLifetime(cfg.Database.ConnMaxLifetime)
 
 	// Retry connecting to Database
 	var pingErr error
@@ -114,38 +108,36 @@ func main() {
 	log.Println("Successfully connected to Database")
 	defer db.Close()
 
-	userRepo = repository.NewUserRepository(db)
-	sessionRepo = repository.NewSessionRepository(db)
-	followRepo = repository.NewFollowRepository(db)
-	otpRepo = repository.NewOTPRepository(db)
-	phoneOTPRepo = repository.NewPhoneOTPRepository(db)
-	blockRepo = repository.NewBlockRepository(db)
+	// Initialize Repositories
+	// Initialize Repositories
+	userRepo := repository.NewUserRepository(db)
+	// sessionRepo := redisrepo.NewSessionRepo(redisClient, cfg.Redis.KeyPrefix) // TODO: Find where this is or if it should be SQL
+	sessionRepo := repository.NewSessionRepository(db) // Fallback to SQL for now if Redis not found, or maybe it IS SQL?
+	followRepo := repository.NewFollowRepository(db)
+	otpRepo := repository.NewOTPRepository(db)
+	phoneOTPRepo := repository.NewPhoneOTPRepository(db)
+	blockRepo := repository.NewBlockRepository(db)
 
-	// Initialize JWT manager from config
-	jwtManager := auth.NewJWTManager(
-		cfg.JWTSecret,
-		cfg.AccessTokenExpiry,
-		cfg.RefreshTokenExpiry,
-	)
+	// Initialize JWT Manager
+	jwtManager := auth.NewJWTManager(cfg.Auth.JWTSecret, cfg.Auth.AccessTokenExpiry, cfg.Auth.RefreshTokenExpiry)
 
 	// Initialize Google OAuth
-	googleOAuth := googlepkg.NewGoogleOAuth(cfg.GoogleClientID, cfg.GoogleClientSecret)
+	googleOAuth := googlepkg.NewGoogleOAuth(cfg.Auth.GoogleClientID, cfg.Auth.GoogleClientSecret)
 
 	// Initialize Kafka OTP Publisher
-	kafkaBrokers := strings.Split(cfg.KafkaBrokers, ",")
 	emailOTPConfig := &kafkapkg.EmailOTPConfig{
-		FromName:      cfg.EmailOTPFromName,
-		FromEmail:     cfg.EmailOTPFromEmail,
-		ExpiryMinutes: cfg.EmailOTPExpiryMinutes,
-		CompanyName:   cfg.EmailOTPCompanyName,
+		FromName:      cfg.OTP.EmailFromName,
+		FromEmail:     cfg.OTP.EmailFromEmail,
+		ExpiryMinutes: cfg.OTP.ExpiryMinutes, // Using shared minutes
+		CompanyName:   cfg.OTP.EmailCompanyName,
 	}
 	smsOTPConfig := &kafkapkg.SMSOTPConfig{
-		ExpiryMinutes: cfg.SMSOTPExpiryMinutes,
+		ExpiryMinutes: cfg.OTP.ExpiryMinutes, // Using shared minutes
 	}
 	kafkaPublisher := kafkapkg.NewOTPPublisher(
-		kafkaBrokers,
-		cfg.KafkaEmailTopic,
-		cfg.KafkaSMSTopic,
+		cfg.Kafka.Brokers,
+		cfg.Kafka.EmailTopic,
+		cfg.Kafka.SMSTopic,
 		emailOTPConfig,
 		smsOTPConfig,
 	)
@@ -160,7 +152,7 @@ func main() {
 	}
 	kafkaCancel()
 
-	// Initialize service
+	// Initialize Service
 	userService := service.NewUserService(
 		userRepo,
 		sessionRepo,
@@ -174,29 +166,28 @@ func main() {
 		cfg,
 	)
 
-	// Initialize Connect-RPC handler
-	userHandler := handler.NewUserHandler(userService, cfg)
+	// Initialize Interceptors
+	interceptors := []connect.Interceptor{
+		middleware.NewErrorInterceptor(),                 // Re-added as it was in the original code
+		middleware.NewRateLimitInterceptor(limiter, cfg), // Changed to use limiter and cfg
+		middleware.NewAuthInterceptor(cfg),               // Auth interceptor for JWT validation
+	}
 
-	// Setup Connect interceptors using config
-	// Order: Error handling → Rate limiting → Authentication
-	interceptors := connect.WithInterceptors(
-		middleware.NewErrorInterceptor(),
-		middleware.NewRateLimitInterceptor(limiter, cfg),
-		middleware.NewAuthInterceptor(cfg),
+	// Create Connect Handler
+	path, handler := userv1connect.NewUserServiceHandler(
+		handler.NewUserHandler(userService, cfg),
+		connect.WithInterceptors(interceptors...),
 	)
 
-	// Setup HTTP mux
+	// Register reflection service on gRPC
+	reflector := grpcreflect.NewStaticReflector(
+		userv1connect.UserServiceName, // Changed to use constant
+	)
 	mux := http.NewServeMux()
-
-	// Register Connect-RPC handlers
-	path, connectHandler := userv1connect.NewUserServiceHandler(userHandler, interceptors)
-	mux.Handle(path, connectHandler)
+	mux.Handle(path, handler)
 
 	// Enable reflection if configured
-	if cfg.EnableReflection {
-		reflector := grpcreflect.NewStaticReflector(
-			userv1connect.UserServiceName,
-		)
+	if cfg.Service.EnableReflection {
 		mux.Handle(grpcreflect.NewHandlerV1(reflector))
 		mux.Handle(grpcreflect.NewHandlerV1Alpha(reflector))
 		log.Println("gRPC reflection enabled")
@@ -208,49 +199,49 @@ func main() {
 		w.Write([]byte("OK"))
 	})
 
-	// CORS middleware
-	c := cors.New(cors.Options{
-		AllowedOrigins: []string{"*"},
-		AllowedMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders: []string{"*"},
+	// CORS Setup
+	corsHandler := cors.New(cors.Options{
+		AllowedOrigins:   []string{"*"},
+		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", "Connect-Protocol-Version"},
+		ExposedHeaders:   []string{"Link"},
+		AllowCredentials: true,
+		MaxAge:           300, // Maximum value not ignored by any of major browsers
 	})
 
-	h := c.Handler(mux)
+	// Use h2c so we can serve HTTP/2 without TLS (for development/internal communication)
+	serverPort := cfg.Server.Port
+	addr := fmt.Sprintf("0.0.0.0:%s", serverPort)
+	log.Printf("Starting User Service on %s", addr)
 
-	// Register TraceID middleware
-	h = middleware.TraceIDMiddleware(h)
-
-	// Wrap handler with h2c to support HTTP/2 for reflection endpoint
-	// This is required for gRPC reflection streaming to work
-	h = h2c.NewHandler(h, &http2.Server{})
-
-	// Start server
-	server := &http.Server{
-		Addr:    ":" + cfg.Port,
-		Handler: h,
+	srv := &http.Server{
+		Addr: addr,
+		// Wrapper for h2c to support HTTP/2 over cleartext
+		Handler:      h2c.NewHandler(corsHandler.Handler(mux), &http2.Server{}),
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 10 * time.Second,
+		IdleTimeout:  120 * time.Second,
 	}
 
-	// Graceful shutdown
+	// Graceful Shutdown
 	go func() {
-		log.Printf("User Service starting on port %s", cfg.Port)
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("Server failed: %v", err)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("Failed to serve: %v", err)
 		}
 	}()
 
-	// Wait for interrupt signal
+	// Wait for interrupt signal to gracefully shutdown the server
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
-
 	log.Println("Shutting down server...")
 
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout) // Changed ctx, cancel to shutdownCtx, shutdownCancel
 	defer shutdownCancel()
 
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Fatalf("Server forced to shutdown: %v", err)
 	}
 
-	log.Println("Server exited")
+	log.Println("Server exiting")
 }

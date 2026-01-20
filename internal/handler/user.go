@@ -183,7 +183,7 @@ func (h *UserHandler) DeleteUser(ctx context.Context, req *connect.Request[userv
 // ListUsers retrieves a paginated list of all users in the system.
 func (h *UserHandler) ListUsers(ctx context.Context, req *connect.Request[userv1.ListUsersRequest]) (*connect.Response[userv1.ListUsersResponse], error) {
 	page := int32(1)
-	pageSize := int32(h.config.DefaultPageSize)
+	pageSize := int32(h.config.Service.DefaultPageSize)
 	if req.Msg.Pagination != nil {
 		if req.Msg.Pagination.Page > 0 {
 			page = req.Msg.Pagination.Page
@@ -193,8 +193,8 @@ func (h *UserHandler) ListUsers(ctx context.Context, req *connect.Request[userv1
 		}
 	}
 
-	if pageSize > int32(h.config.MaxPageSize) {
-		pageSize = int32(h.config.MaxPageSize)
+	if pageSize > int32(h.config.Service.MaxPageSize) {
+		pageSize = int32(h.config.Service.MaxPageSize)
 	}
 
 	limit := int(pageSize)
@@ -373,7 +373,7 @@ func (h *UserHandler) GetFollowers(ctx context.Context, req *connect.Request[use
 	}
 
 	page := int32(1)
-	pageSize := int32(h.config.DefaultPageSize)
+	pageSize := int32(h.config.Service.DefaultPageSize)
 	if req.Msg.Pagination != nil {
 		if req.Msg.Pagination.Page > 0 {
 			page = req.Msg.Pagination.Page
@@ -383,8 +383,8 @@ func (h *UserHandler) GetFollowers(ctx context.Context, req *connect.Request[use
 		}
 	}
 
-	if pageSize > int32(h.config.MaxPageSize) {
-		pageSize = int32(h.config.MaxPageSize)
+	if pageSize > int32(h.config.Service.MaxPageSize) {
+		pageSize = int32(h.config.Service.MaxPageSize)
 	}
 
 	limit := int(pageSize)
@@ -423,7 +423,7 @@ func (h *UserHandler) GetFollowing(ctx context.Context, req *connect.Request[use
 	}
 
 	page := int32(1)
-	pageSize := int32(h.config.DefaultPageSize)
+	pageSize := int32(h.config.Service.DefaultPageSize)
 	if req.Msg.Pagination != nil {
 		if req.Msg.Pagination.Page > 0 {
 			page = req.Msg.Pagination.Page
@@ -433,8 +433,8 @@ func (h *UserHandler) GetFollowing(ctx context.Context, req *connect.Request[use
 		}
 	}
 
-	if pageSize > int32(h.config.MaxPageSize) {
-		pageSize = int32(h.config.MaxPageSize)
+	if pageSize > int32(h.config.Service.MaxPageSize) {
+		pageSize = int32(h.config.Service.MaxPageSize)
 	}
 
 	limit := int(pageSize)
@@ -1050,7 +1050,7 @@ func (h *UserHandler) SearchUsers(ctx context.Context, req *connect.Request[user
 	}
 
 	page := int32(1)
-	pageSize := int32(h.config.DefaultPageSize)
+	pageSize := int32(h.config.Service.DefaultPageSize)
 	if req.Msg.Pagination != nil {
 		if req.Msg.Pagination.Page > 0 {
 			page = req.Msg.Pagination.Page
@@ -1059,8 +1059,8 @@ func (h *UserHandler) SearchUsers(ctx context.Context, req *connect.Request[user
 			pageSize = req.Msg.Pagination.PageSize
 		}
 	}
-	if pageSize > int32(h.config.MaxPageSize) {
-		pageSize = int32(h.config.MaxPageSize)
+	if pageSize > int32(h.config.Service.MaxPageSize) {
+		pageSize = int32(h.config.Service.MaxPageSize)
 	}
 
 	// Get requester ID from context (may be nil for public requests)
@@ -1207,7 +1207,7 @@ func (h *UserHandler) GetBlockedUsers(ctx context.Context, req *connect.Request[
 	}
 
 	page := int32(1)
-	pageSize := int32(h.config.DefaultPageSize)
+	pageSize := int32(h.config.Service.DefaultPageSize)
 	if req.Msg.Pagination != nil {
 		if req.Msg.Pagination.Page > 0 {
 			page = req.Msg.Pagination.Page
@@ -1216,8 +1216,8 @@ func (h *UserHandler) GetBlockedUsers(ctx context.Context, req *connect.Request[
 			pageSize = req.Msg.Pagination.PageSize
 		}
 	}
-	if pageSize > int32(h.config.MaxPageSize) {
-		pageSize = int32(h.config.MaxPageSize)
+	if pageSize > int32(h.config.Service.MaxPageSize) {
+		pageSize = int32(h.config.Service.MaxPageSize)
 	}
 
 	offset := (page - 1) * pageSize
@@ -1337,7 +1337,7 @@ func (h *UserHandler) GetUsersByRole(ctx context.Context, req *connect.Request[u
 	}
 
 	page := int32(1)
-	pageSize := int32(h.config.DefaultPageSize)
+	pageSize := int32(h.config.Service.DefaultPageSize)
 	if req.Msg.Pagination != nil {
 		if req.Msg.Pagination.Page > 0 {
 			page = req.Msg.Pagination.Page
@@ -1346,8 +1346,8 @@ func (h *UserHandler) GetUsersByRole(ctx context.Context, req *connect.Request[u
 			pageSize = req.Msg.Pagination.PageSize
 		}
 	}
-	if pageSize > int32(h.config.MaxPageSize) {
-		pageSize = int32(h.config.MaxPageSize)
+	if pageSize > int32(h.config.Service.MaxPageSize) {
+		pageSize = int32(h.config.Service.MaxPageSize)
 	}
 
 	offset := (page - 1) * pageSize

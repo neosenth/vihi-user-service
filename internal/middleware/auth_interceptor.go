@@ -30,7 +30,7 @@ func NewAuthInterceptor(cfg *config.Config) connect.UnaryInterceptorFunc {
 			procedure := req.Spec().Procedure
 
 			// Check if this is a public endpoint (from config)
-			if cfg.PublicEndpoints[procedure] {
+			if cfg.Service.PublicEndpoints[procedure] {
 				// Public endpoint - allow through without auth
 				return next(ctx, req)
 			}
@@ -61,7 +61,7 @@ func NewAuthInterceptor(cfg *config.Config) connect.UnaryInterceptorFunc {
 			}
 
 			// Check role-based access for admin endpoints
-			if requiredRoles, isAdminEndpoint := cfg.AdminEndpoints[procedure]; isAdminEndpoint {
+			if requiredRoles, isAdminEndpoint := cfg.Service.AdminEndpoints[procedure]; isAdminEndpoint {
 				if !slices.Contains(requiredRoles, role) {
 					return nil, connect.NewError(
 						connect.CodePermissionDenied,
@@ -90,5 +90,5 @@ func NewAuthInterceptor(cfg *config.Config) connect.UnaryInterceptorFunc {
 
 // IsPublicEndpoint checks if an endpoint is public (doesn't require auth)
 func IsPublicEndpoint(cfg *config.Config, procedure string) bool {
-	return cfg.PublicEndpoints[procedure]
+	return cfg.Service.PublicEndpoints[procedure]
 }

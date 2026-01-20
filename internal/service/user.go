@@ -146,10 +146,10 @@ func (s *UserService) DeleteUser(ctx context.Context, id uuid.UUID) error {
 
 func (s *UserService) ListUsers(ctx context.Context, limit, offset int) ([]*models.User, int64, error) {
 	if limit <= 0 {
-		limit = s.config.DefaultPageSize
+		limit = s.config.Service.DefaultPageSize
 	}
-	if limit > s.config.MaxPageSize {
-		limit = s.config.MaxPageSize
+	if limit > s.config.Service.MaxPageSize {
+		limit = s.config.Service.MaxPageSize
 	}
 
 	users, err := s.userRepo.List(ctx, limit, offset)
@@ -332,7 +332,7 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 		Code:      code,
 		Type:      otpType,
 		Channel:   channel,
-		ExpiresAt: time.Now().Add(s.config.OTPExpiry),
+		ExpiresAt: time.Now().Add(s.config.OTP.Expiry),
 		CreatedAt: time.Now(),
 	}
 
@@ -391,10 +391,10 @@ func (s *UserService) UnfollowUser(ctx context.Context, followerID, followingID 
 
 func (s *UserService) GetFollowers(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, int64, error) {
 	if limit <= 0 {
-		limit = s.config.DefaultPageSize
+		limit = s.config.Service.DefaultPageSize
 	}
-	if limit > s.config.MaxPageSize {
-		limit = s.config.MaxPageSize
+	if limit > s.config.Service.MaxPageSize {
+		limit = s.config.Service.MaxPageSize
 	}
 
 	users, err := s.followRepo.GetFollowers(ctx, userID, limit, offset)
@@ -410,10 +410,10 @@ func (s *UserService) GetFollowers(ctx context.Context, userID uuid.UUID, limit,
 
 func (s *UserService) GetFollowing(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, int64, error) {
 	if limit <= 0 {
-		limit = s.config.DefaultPageSize
+		limit = s.config.Service.DefaultPageSize
 	}
-	if limit > s.config.MaxPageSize {
-		limit = s.config.MaxPageSize
+	if limit > s.config.Service.MaxPageSize {
+		limit = s.config.Service.MaxPageSize
 	}
 
 	users, err := s.followRepo.GetFollowing(ctx, userID, limit, offset)
@@ -455,8 +455,8 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
 		// Check cooldown before resending
 		timeSinceLastSent := time.Since(existingOTP.LastSentAt)
-		if timeSinceLastSent < s.config.OTPCooldown {
-			retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
+		if timeSinceLastSent < s.config.OTP.Cooldown {
+			retryAfter := int64(s.config.OTP.Cooldown.Seconds() - timeSinceLastSent.Seconds())
 			if retryAfter < 1 {
 				retryAfter = 1
 			}
@@ -464,14 +464,14 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 		}
 
 		// Cooldown passed - resend the same OTP
-		if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.SMSOTPVerificationTemplate); err != nil {
+		if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.OTP.SMSVerificationTemplate); err != nil {
 			return false, 0, err
 		}
 
 		// Update last_sent_at timestamp
 		s.phoneOTPRepo.UpdateLastSentAt(ctx, existingOTP.ID)
 
-		return true, int64(s.config.OTPCooldown.Seconds()), nil
+		return true, int64(s.config.OTP.Cooldown.Seconds()), nil
 	}
 
 	// No valid OTP exists (expired or verified) - generate a new one
@@ -497,7 +497,7 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 		Phone:      phone,
 		Code:       code,
 		Attempts:   0,
-		ExpiresAt:  now.Add(s.config.OTPExpiry),
+		ExpiresAt:  now.Add(s.config.OTP.Expiry),
 		LastSentAt: now,
 		CreatedAt:  now,
 	}
@@ -507,12 +507,12 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 	}
 
 	// Publish to Kafka
-	if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, code, s.config.SMSOTPVerificationTemplate); err != nil {
+	if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, code, s.config.OTP.SMSVerificationTemplate); err != nil {
 		return false, 0, err
 	}
 
 	// Success: new OTP sent, return cooldown period
-	return true, int64(s.config.OTPCooldown.Seconds()), nil
+	return true, int64(s.config.OTP.Cooldown.Seconds()), nil
 }
 
 // VerifyPhoneLoginOTP verifies the OTP and logs in or creates a new user
@@ -644,9 +644,9 @@ func (s *UserService) enforceSessionLimits(ctx context.Context, userID uuid.UUID
 		return err
 	}
 
-	if count >= s.config.MaxSessionsPerUser {
+	if count >= s.config.Service.MaxSessionsPerUser {
 		// Delete oldest sessions, keeping max-1
-		if err := s.sessionRepo.DeleteOldestByUserID(ctx, userID, s.config.MaxSessionsPerUser-1); err != nil {
+		if err := s.sessionRepo.DeleteOldestByUserID(ctx, userID, s.config.Service.MaxSessionsPerUser-1); err != nil {
 			return err
 		}
 	}
@@ -1029,8 +1029,8 @@ func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, em
 		if existingOTP.Metadata != nil && strings.EqualFold(s.getMetadataValue(*existingOTP.Metadata, "email"), email) {
 			// Check cooldown before resending
 			timeSinceLastSent := time.Since(existingOTP.LastSentAt)
-			if timeSinceLastSent < s.config.OTPCooldown {
-				retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
+			if timeSinceLastSent < s.config.OTP.Cooldown {
+				retryAfter := int64(s.config.OTP.Cooldown.Seconds() - timeSinceLastSent.Seconds())
 				if retryAfter < 1 {
 					retryAfter = 1
 				}
@@ -1038,14 +1038,14 @@ func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, em
 			}
 
 			// Resend the same OTP
-			if err := s.kafkaPublisher.PublishEmailOTP(ctx, email, user.Username, existingOTP.Code, s.config.EmailOTPSetEmailTemplate, s.config.EmailOTPSetEmailSubject); err != nil {
+			if err := s.kafkaPublisher.PublishEmailOTP(ctx, email, user.Username, existingOTP.Code, s.config.OTP.EmailSetEmailTemplate, s.config.OTP.EmailSetEmailSubject); err != nil {
 				return false, 0, isChange, err
 			}
 
 			// Update last_sent_at
 			s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID)
 
-			return true, int64(s.config.OTPCooldown.Seconds()), isChange, nil
+			return true, int64(s.config.OTP.Cooldown.Seconds()), isChange, nil
 		}
 	}
 
@@ -1079,7 +1079,7 @@ func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, em
 		Channel:    "email",
 		Metadata:   &metadata,
 		Attempts:   0,
-		ExpiresAt:  now.Add(s.config.OTPExpiry),
+		ExpiresAt:  now.Add(s.config.OTP.Expiry),
 		LastSentAt: now,
 	}
 
@@ -1088,11 +1088,11 @@ func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, em
 	}
 
 	// Send email OTP
-	if err := s.kafkaPublisher.PublishEmailOTP(ctx, email, user.Username, code, s.config.EmailOTPSetEmailTemplate, s.config.EmailOTPSetEmailSubject); err != nil {
+	if err := s.kafkaPublisher.PublishEmailOTP(ctx, email, user.Username, code, s.config.OTP.EmailSetEmailTemplate, s.config.OTP.EmailSetEmailSubject); err != nil {
 		return false, 0, isChange, err
 	}
 
-	return true, int64(s.config.OTPCooldown.Seconds()), isChange, nil
+	return true, int64(s.config.OTP.Cooldown.Seconds()), isChange, nil
 }
 
 // ConfirmSetEmail verifies the OTP and sets the email address
@@ -1216,8 +1216,8 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 		if existingOTP.Metadata != nil && s.getMetadataValue(*existingOTP.Metadata, "phone") == phone {
 			// Check cooldown before resending
 			timeSinceLastSent := time.Since(existingOTP.LastSentAt)
-			if timeSinceLastSent < s.config.OTPCooldown {
-				retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
+			if timeSinceLastSent < s.config.OTP.Cooldown {
+				retryAfter := int64(s.config.OTP.Cooldown.Seconds() - timeSinceLastSent.Seconds())
 				if retryAfter < 1 {
 					retryAfter = 1
 				}
@@ -1225,14 +1225,14 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 			}
 
 			// Resend the same OTP
-			if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.SMSOTPSetPhoneTemplate); err != nil {
+			if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.OTP.SMSSetPhoneTemplate); err != nil {
 				return false, 0, isChange, err
 			}
 
 			// Update last_sent_at
 			s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID)
 
-			return true, int64(s.config.OTPCooldown.Seconds()), isChange, nil
+			return true, int64(s.config.OTP.Cooldown.Seconds()), isChange, nil
 		}
 	}
 
@@ -1266,7 +1266,7 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 		Channel:    "sms",
 		Metadata:   &metadata,
 		Attempts:   0,
-		ExpiresAt:  now.Add(s.config.OTPExpiry),
+		ExpiresAt:  now.Add(s.config.OTP.Expiry),
 		LastSentAt: now,
 	}
 
@@ -1275,11 +1275,11 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 	}
 
 	// Send SMS OTP
-	if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, code, s.config.SMSOTPSetPhoneTemplate); err != nil {
+	if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, code, s.config.OTP.SMSSetPhoneTemplate); err != nil {
 		return false, 0, isChange, err
 	}
 
-	return true, int64(s.config.OTPCooldown.Seconds()), isChange, nil
+	return true, int64(s.config.OTP.Cooldown.Seconds()), isChange, nil
 }
 
 // ConfirmSetPhone verifies the OTP and sets the phone number
@@ -1390,8 +1390,8 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
 		// Check cooldown before resending
 		timeSinceLastSent := time.Since(existingOTP.LastSentAt)
-		if timeSinceLastSent < s.config.OTPCooldown {
-			retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
+		if timeSinceLastSent < s.config.OTP.Cooldown {
+			retryAfter := int64(s.config.OTP.Cooldown.Seconds() - timeSinceLastSent.Seconds())
 			if retryAfter < 1 {
 				retryAfter = 1
 			}
@@ -1400,11 +1400,11 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 
 		// Resend the same OTP
 		if channel == "sms" {
-			if err := s.kafkaPublisher.PublishSMSOTP(ctx, recipient, existingOTP.Code, s.config.SMSOTPPasswordChangeTemplate); err != nil {
+			if err := s.kafkaPublisher.PublishSMSOTP(ctx, recipient, existingOTP.Code, s.config.OTP.SMSPasswordChangeTemplate); err != nil {
 				return false, 0, "", err
 			}
 		} else {
-			if err := s.kafkaPublisher.PublishEmailOTP(ctx, recipient, user.Username, existingOTP.Code, s.config.EmailOTPPasswordChangeTemplate, s.config.EmailOTPPasswordChangeSubject); err != nil {
+			if err := s.kafkaPublisher.PublishEmailOTP(ctx, recipient, user.Username, existingOTP.Code, s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject); err != nil {
 				return false, 0, "", err
 			}
 		}
@@ -1412,7 +1412,7 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 		// Update last_sent_at
 		s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID)
 
-		return true, int64(s.config.OTPCooldown.Seconds()), maskedRecipient, nil
+		return true, int64(s.config.OTP.Cooldown.Seconds()), maskedRecipient, nil
 	}
 
 	// No valid OTP exists (expired or none) - create new one
@@ -1440,7 +1440,7 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 		Type:       otpType,
 		Channel:    channel,
 		Attempts:   0,
-		ExpiresAt:  now.Add(s.config.OTPExpiry),
+		ExpiresAt:  now.Add(s.config.OTP.Expiry),
 		LastSentAt: now,
 	}
 
@@ -1450,16 +1450,16 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 
 	// Send OTP
 	if channel == "sms" {
-		if err := s.kafkaPublisher.PublishSMSOTP(ctx, recipient, code, s.config.SMSOTPPasswordChangeTemplate); err != nil {
+		if err := s.kafkaPublisher.PublishSMSOTP(ctx, recipient, code, s.config.OTP.SMSPasswordChangeTemplate); err != nil {
 			return false, 0, "", err
 		}
 	} else {
-		if err := s.kafkaPublisher.PublishEmailOTP(ctx, recipient, user.Username, code, s.config.EmailOTPPasswordChangeTemplate, s.config.EmailOTPPasswordChangeSubject); err != nil {
+		if err := s.kafkaPublisher.PublishEmailOTP(ctx, recipient, user.Username, code, s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject); err != nil {
 			return false, 0, "", err
 		}
 	}
 
-	return true, int64(s.config.OTPCooldown.Seconds()), maskedRecipient, nil
+	return true, int64(s.config.OTP.Cooldown.Seconds()), maskedRecipient, nil
 }
 
 // ConfirmPasswordChange verifies the OTP and updates the password
@@ -1579,8 +1579,8 @@ func (s *UserService) InitiateForgotPassword(ctx context.Context, identifier str
 	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
 		// Check cooldown before resending
 		timeSinceLastSent := time.Since(existingOTP.LastSentAt)
-		if timeSinceLastSent < s.config.OTPCooldown {
-			retryAfter := int64(s.config.OTPCooldown.Seconds() - timeSinceLastSent.Seconds())
+		if timeSinceLastSent < s.config.OTP.Cooldown {
+			retryAfter := int64(s.config.OTP.Cooldown.Seconds() - timeSinceLastSent.Seconds())
 			if retryAfter < 1 {
 				retryAfter = 1
 			}
@@ -1594,9 +1594,9 @@ func (s *UserService) InitiateForgotPassword(ctx context.Context, identifier str
 				userName = *user.FirstName
 			}
 			s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, userName, existingOTP.Code,
-				s.config.EmailOTPPasswordChangeTemplate, s.config.EmailOTPPasswordChangeSubject)
+				s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject)
 		} else if channel == "sms" && user.Phone != nil {
-			s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, existingOTP.Code, s.config.SMSOTPPasswordChangeTemplate)
+			s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, existingOTP.Code, s.config.OTP.SMSPasswordChangeTemplate)
 		}
 
 		// Update last_sent_at
@@ -1617,7 +1617,7 @@ func (s *UserService) InitiateForgotPassword(ctx context.Context, identifier str
 
 	// Generate OTP
 	code, _ := otp.GenerateNumericOTP(6)
-	expiresAt := time.Now().Add(s.config.OTPExpiry)
+	expiresAt := time.Now().Add(s.config.OTP.Expiry)
 
 	// Create OTP and invalidate all previous unverified OTPs for this user+type
 	otpRecord := &models.OTP{
@@ -1642,9 +1642,9 @@ func (s *UserService) InitiateForgotPassword(ctx context.Context, identifier str
 			userName = *user.FirstName
 		}
 		s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, userName, code,
-			s.config.EmailOTPPasswordChangeTemplate, s.config.EmailOTPPasswordChangeSubject)
+			s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject)
 	} else if channel == "sms" && user.Phone != nil {
-		s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.SMSOTPPasswordChangeTemplate)
+		s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.OTP.SMSPasswordChangeTemplate)
 	}
 
 	return maskContact(identifier), 0, nil
@@ -2018,7 +2018,7 @@ func (s *UserService) RequestAccountDeletion(ctx context.Context, userID uuid.UU
 	// Check for existing OTP and cooldown
 	lastOTP, _ := s.otpRepo.GetLatestByUserAndType(ctx, user.ID, "account_deletion")
 	if lastOTP != nil {
-		cooldownRemaining := time.Until(lastOTP.LastSentAt.Add(s.config.OTPCooldown))
+		cooldownRemaining := time.Until(lastOTP.LastSentAt.Add(s.config.OTP.Cooldown))
 		if cooldownRemaining > 0 {
 			return maskContact(contact), int64(cooldownRemaining.Seconds()), nil
 		}
@@ -2026,7 +2026,7 @@ func (s *UserService) RequestAccountDeletion(ctx context.Context, userID uuid.UU
 
 	// Generate OTP
 	code, _ := otp.GenerateNumericOTP(6)
-	expiresAt := time.Now().Add(s.config.OTPExpiry)
+	expiresAt := time.Now().Add(s.config.OTP.Expiry)
 
 	otpRecord := &models.OTP{
 		ID:         uuid.New(),
@@ -2050,9 +2050,9 @@ func (s *UserService) RequestAccountDeletion(ctx context.Context, userID uuid.UU
 			userName = *user.FirstName
 		}
 		s.kafkaPublisher.PublishEmailOTP(ctx, contact, userName, code,
-			s.config.EmailOTPVerificationTemplate, "Account Deletion Verification")
+			s.config.OTP.EmailVerificationTemplate, "Account Deletion Verification")
 	} else {
-		s.kafkaPublisher.PublishSMSOTP(ctx, contact, code, s.config.SMSOTPVerificationTemplate)
+		s.kafkaPublisher.PublishSMSOTP(ctx, contact, code, s.config.OTP.SMSVerificationTemplate)
 	}
 
 	return maskContact(contact), 0, nil
