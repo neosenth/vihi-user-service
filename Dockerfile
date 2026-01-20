@@ -23,6 +23,9 @@ COPY . .
 # Build the application
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o /app/bin/vihi-user-service ./cmd/server
 
+# Migrate stage - get golang-migrate binary
+FROM migrate/migrate:v4.17.0 AS migrate
+
 # Final stage
 FROM alpine:3.19
 
@@ -42,6 +45,9 @@ COPY --from=builder /app/bin/vihi-user-service .
 # Copy migrations (for running migrations)
 COPY --from=builder /app/migrations ./migrations
 
+# Copy migrate binary for init container usage
+COPY --from=migrate /usr/local/bin/migrate /usr/local/bin/migrate
+
 # Change ownership to non-root user
 RUN chown -R vihi:vihi /app
 
@@ -57,4 +63,5 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
 
 # Run the application
 ENTRYPOINT ["./vihi-user-service"]
+
 
