@@ -22,6 +22,14 @@ type KafkaConfig struct {
 	SMSTopic   string
 }
 
+type StorageConfig struct {
+	Endpoint   string
+	Region     string
+	BucketName string
+	AccessKey  string
+	SecretKey  string
+}
+
 type ServerConfig struct {
 	Port            string
 	Host            string
@@ -93,6 +101,7 @@ type Config struct {
 	Auth     AuthConfig
 	OTP      OTPConfig
 	Kafka    KafkaConfig
+	Storage  StorageConfig
 	Service  ServiceConfig
 }
 
@@ -183,6 +192,13 @@ func Load() *Config {
 			Brokers:    getEnvSlice("KAFKA_BROKERS", []string{"localhost:9092"}),
 			EmailTopic: getEnv("KAFKA_EMAIL_TOPIC", "email-notifications"),
 			SMSTopic:   getEnv("KAFKA_SMS_TOPIC", "sms-notifications"),
+		},
+		Storage: StorageConfig{
+			Endpoint:   getEnv("S3_ENDPOINT", ""),
+			Region:     getEnv("S3_REGION", "us-east-1"),
+			BucketName: getEnv("S3_BUCKET_NAME", "vihi-avatars"),
+			AccessKey:  getEnv("S3_ACCESS_KEY_ID", ""),
+			SecretKey:  getEnv("S3_SECRET_ACCESS_KEY", ""),
 		},
 		Service: ServiceConfig{
 			MaxSessionsPerUser: getEnvAsInt("MAX_SESSIONS_PER_USER", 5),

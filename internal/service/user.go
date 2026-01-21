@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -17,6 +18,8 @@ import (
 	"vihi-user-service/pkg/password"
 	usernamepkg "vihi-user-service/pkg/username"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 )
 
@@ -31,6 +34,8 @@ type UserService struct {
 	googleOAuth    *google.GoogleOAuth
 	kafkaPublisher *kafkapkg.OTPPublisher
 	config         *config.Config
+	s3Client       *s3.Client
+	presignClient  *s3.PresignClient
 }
 
 func NewUserService(
@@ -43,6 +48,7 @@ func NewUserService(
 	jwtManager *auth.JWTManager,
 	googleOAuth *google.GoogleOAuth,
 	kafkaPublisher *kafkapkg.OTPPublisher,
+	s3Client *s3.Client,
 	cfg *config.Config,
 ) *UserService {
 	return &UserService{
@@ -55,6 +61,8 @@ func NewUserService(
 		jwtManager:     jwtManager,
 		googleOAuth:    googleOAuth,
 		kafkaPublisher: kafkaPublisher,
+		s3Client:       s3Client,
+		presignClient:  s3.NewPresignClient(s3Client),
 		config:         cfg,
 	}
 }
@@ -2118,4 +2126,68 @@ func maskContact(contact string) string {
 		return contact
 	}
 	return contact[:3] + "***" + contact[len(contact)-3:]
+}
+
+// Avatar Upload
+
+func (s *UserService) InitiateAvatarUpload(ctx context.Context, userID uuid.UUID, filename string, fileSize int64, contentType string) (string, string, map[string]string, error) {
+	key := fmt.Sprintf("avatars/%s/%d_%s", userID.String(), time.Now().Unix(), filename)
+
+	req, err := s.presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
+		Bucket:        aws.String(s.config.Storage.BucketName),
+		Key:           aws.String(key),
+		ContentType:   aws.String(contentType),
+		ContentLength: aws.Int64(fileSize),
+	}, s3.WithPresignExpires(15*time.Minute))
+
+	if err != nil {
+		return "", "", nil, err
+	}
+
+	headers := make(map[string]string)
+	for k, v := range req.SignedHeader {
+		if len(v) > 0 {
+			headers[k] = v[0]
+		}
+	}
+
+	return req.URL, key, headers, nil
+}
+
+func (s *UserService) ConfirmAvatarUpload(ctx context.Context, userID uuid.UUID, uploadID, etag string) (*models.User, error) {
+	// Simple validation, assuming uploadID is the Key
+	key := uploadID
+
+	// Check if object exists (optional but recommended)
+	_, err := s.s3Client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(s.config.Storage.BucketName),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "failed to verify upload", map[string]string{"uploadId": "object not found or inaccessible"})
+	}
+
+	endpoint := s.config.Storage.Endpoint
+	// Normalize endpoint for public URL
+	if !strings.HasPrefix(endpoint, "http") {
+		// If localhost/minio, assume http usually, but let's default to https for prod safety or check port?
+		endpoint = "https://" + endpoint
+	}
+	endpoint = strings.TrimSuffix(endpoint, "/")
+
+	// Construct URL
+	// For MinIO: endpoint/bucket/key
+	avatarURL := fmt.Sprintf("%s/%s/%s", endpoint, s.config.Storage.BucketName, key)
+
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	user.AvatarURL = &avatarURL
+	if err := s.userRepo.Update(ctx, user); err != nil {
+		return nil, err
+	}
+
+	return user, nil
 }

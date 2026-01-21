@@ -11,6 +11,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
 	"connectrpc.com/connect"
 	"connectrpc.com/grpcreflect"
 	_ "github.com/lib/pq"
@@ -152,6 +157,29 @@ func main() {
 	}
 	kafkaCancel()
 
+	// Initialize S3 Client
+	s3Config, err := awsconfig.LoadDefaultConfig(context.TODO(),
+		awsconfig.WithRegion(cfg.Storage.Region),
+		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
+			cfg.Storage.AccessKey,
+			cfg.Storage.SecretKey,
+			"",
+		)),
+	)
+	if err != nil {
+		log.Fatalf("Failed to load AWS config: %v", err)
+	}
+
+	var s3Client *s3.Client
+	if cfg.Storage.Endpoint != "" {
+		s3Client = s3.NewFromConfig(s3Config, func(o *s3.Options) {
+			o.BaseEndpoint = aws.String(cfg.Storage.Endpoint)
+			o.UsePathStyle = true
+		})
+	} else {
+		s3Client = s3.NewFromConfig(s3Config)
+	}
+
 	// Initialize Service
 	userService := service.NewUserService(
 		userRepo,
@@ -163,6 +191,7 @@ func main() {
 		jwtManager,
 		googleOAuth,
 		kafkaPublisher,
+		s3Client,
 		cfg,
 	)
 

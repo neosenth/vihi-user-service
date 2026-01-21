@@ -1452,3 +1452,56 @@ func (h *UserHandler) CancelAccountDeletion(ctx context.Context, req *connect.Re
 		Message: "Account deletion cancelled",
 	}), nil
 }
+
+// Avatar Upload
+
+func (h *UserHandler) InitiateAvatarUpload(ctx context.Context, req *connect.Request[userv1.InitiateAvatarUploadRequest]) (*connect.Response[userv1.InitiateAvatarUploadResponse], error) {
+	// Get User ID from context (AuthMiddleware ensures it's set for authenticated routes)
+	userIDStr := middleware.GetUserIDFromContext(ctx)
+	if userIDStr == "" {
+		return nil, errutil.ErrUnauthenticated
+	}
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return nil, errutil.ErrUnauthenticated
+	}
+
+	if req.Msg.Filename == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "filename is required", map[string]string{"filename": "cannot be empty"})
+	}
+
+	uploadURL, uploadID, headers, err := h.service.InitiateAvatarUpload(ctx, userID, req.Msg.Filename, req.Msg.FileSize, req.Msg.ContentType)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.InitiateAvatarUploadResponse{
+		UploadUrl: uploadURL,
+		UploadId:  uploadID,
+		Headers:   headers,
+	}), nil
+}
+
+func (h *UserHandler) ConfirmAvatarUpload(ctx context.Context, req *connect.Request[userv1.ConfirmAvatarUploadRequest]) (*connect.Response[userv1.ConfirmAvatarUploadResponse], error) {
+	userIDStr := middleware.GetUserIDFromContext(ctx)
+	if userIDStr == "" {
+		return nil, errutil.ErrUnauthenticated
+	}
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return nil, errutil.ErrUnauthenticated
+	}
+
+	if req.Msg.UploadId == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "upload_id is required", map[string]string{"upload_id": "cannot be empty"})
+	}
+
+	user, err := h.service.ConfirmAvatarUpload(ctx, userID, req.Msg.UploadId, req.Msg.Etag)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.ConfirmAvatarUploadResponse{
+		User: toProtoUser(user),
+	}), nil
+}
