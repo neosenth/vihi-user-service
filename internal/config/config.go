@@ -261,6 +261,7 @@ func Load() *Config {
 		"/user.v1.UserService/ConfirmForgotPassword":     true,
 		"/user.v1.UserService/CheckUsernameAvailability": true,
 		"/user.v1.UserService/GetUserByUsername":         true,
+		"/user.v1.UserService/RefreshToken":              true,
 	}
 
 	// Initialize Admin Endpoints
