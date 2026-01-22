@@ -1,6 +1,19 @@
 -- Initial Schema: User Service
 -- Includes multi-provider authentication support (phone OTP, Google OAuth, email-password)
 
+-- Enable required extensions (conditional based on permission)
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_user WHERE usename = current_user AND usesuper = true) THEN
+        CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+    ELSE
+        IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'uuid-ossp') THEN
+             RAISE NOTICE 'Extension "uuid-ossp" not found and user % does not have permissions to create it.', current_user;
+        END IF;
+    END IF;
+END $$;
+
+
 -- ==================== Users Table ====================
 CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
