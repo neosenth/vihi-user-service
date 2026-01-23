@@ -1750,21 +1750,34 @@ func (s *UserService) GetUserByUsernameWithBlockCheck(ctx context.Context, usern
 }
 
 // SearchUsers searches for users by query string
+// Uses improved search method with full-text search and trigram indexes for better performance
 func (s *UserService) SearchUsers(ctx context.Context, query string, limit, offset int) ([]*models.User, int64, error) {
 	if len(query) < 2 {
 		return nil, 0, errutil.ErrInvalidArgument
 	}
-	return s.userRepo.Search(ctx, query, limit, offset)
+	// Use improved search method if available, fallback to basic search
+	users, total, err := s.userRepo.SearchImproved(ctx, query, limit, offset)
+	if err != nil {
+		// Fallback to basic search if improved method fails
+		return s.userRepo.Search(ctx, query, limit, offset)
+	}
+	return users, total, err
 }
 
 // SearchUsersWithBlockFilter searches for users and filters out blocked users
 // If requesterID is nil (anonymous/public request), no block filtering is performed
+// Uses improved search method with full-text search for better performance
 func (s *UserService) SearchUsersWithBlockFilter(ctx context.Context, query string, requesterID *uuid.UUID, limit, offset int) ([]*models.User, int64, error) {
 	if len(query) < 2 {
 		return nil, 0, errutil.ErrInvalidArgument
 	}
 
-	users, total, err := s.userRepo.Search(ctx, query, limit, offset)
+	// Use improved search method if available, fallback to basic search
+	users, total, err := s.userRepo.SearchImproved(ctx, query, limit, offset)
+	if err != nil {
+		// Fallback to basic search if improved method fails
+		users, total, err = s.userRepo.Search(ctx, query, limit, offset)
+	}
 	if err != nil {
 		return nil, 0, err
 	}

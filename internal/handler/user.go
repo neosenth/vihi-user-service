@@ -928,6 +928,8 @@ func toProtoUser(u *models.User) *userv1.User {
 		HasGoogleLinked:      u.HasGoogleLinked(),
 		DeletionPending:      u.DeletionPending,
 		DeletionScheduledAt:  deletionScheduledAt,
+		FollowerCount:        u.FollowerCount,
+		FollowingCount:       u.FollowingCount,
 		CreatedAt:            u.CreatedAt.Unix(),
 		UpdatedAt:            u.UpdatedAt.Unix(),
 	}

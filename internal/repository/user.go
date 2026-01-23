@@ -27,6 +27,7 @@ type UserRepository interface {
 	Count(ctx context.Context) (int64, error)
 	// New methods
 	Search(ctx context.Context, query string, limit, offset int) ([]*models.User, int64, error)
+	SearchImproved(ctx context.Context, query string, limit, offset int) ([]*models.User, int64, error) // Enhanced search with FTS and trigram
 	ExistsEmail(ctx context.Context, email string) (bool, error)
 	ExistsUsername(ctx context.Context, username string) (bool, error)
 	ExistsPhone(ctx context.Context, phone string) (bool, error)
@@ -72,6 +73,7 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
+		       verified, follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE id = $1
@@ -86,6 +88,7 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
+		&user.Verified, &user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -143,6 +146,7 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
+		       verified, follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE email = $1
@@ -156,6 +160,7 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
+		&user.Verified, &user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -179,6 +184,7 @@ func (r *userRepository) GetByUsername(ctx context.Context, username string) (*m
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
+		       verified, follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE username = $1
@@ -192,6 +198,7 @@ func (r *userRepository) GetByUsername(ctx context.Context, username string) (*m
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
+		&user.Verified, &user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -215,6 +222,7 @@ func (r *userRepository) GetByPhone(ctx context.Context, phone string) (*models.
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
+		       verified, follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE phone = $1
@@ -228,6 +236,7 @@ func (r *userRepository) GetByPhone(ctx context.Context, phone string) (*models.
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
+		&user.Verified, &user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -251,6 +260,7 @@ func (r *userRepository) GetByGoogleID(ctx context.Context, googleID string) (*m
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
+		       verified, follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE google_id = $1
@@ -264,6 +274,7 @@ func (r *userRepository) GetByGoogleID(ctx context.Context, googleID string) (*m
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleIDVal, &lastUsernameChange, &user.UsernameChangeCount,
+		&user.Verified, &user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -351,6 +362,7 @@ func (r *userRepository) List(ctx context.Context, limit, offset int) ([]*models
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
+		       verified, follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		ORDER BY created_at DESC
@@ -373,6 +385,7 @@ func (r *userRepository) List(ctx context.Context, limit, offset int) ([]*models
 			&avatarURL, &bio,
 			&firstName, &lastName, &gender, &dateOfBirth, &country,
 			&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
+			&user.Verified, &user.FollowerCount, &user.FollowingCount,
 			&user.CreatedAt, &user.UpdatedAt,
 		)
 		if err != nil {
@@ -414,6 +427,7 @@ func (r *userRepository) Search(ctx context.Context, searchQuery string, limit, 
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
+		       verified, follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE username ILIKE $1 OR first_name ILIKE $1 OR last_name ILIKE $1
@@ -439,6 +453,7 @@ func (r *userRepository) Search(ctx context.Context, searchQuery string, limit, 
 			&avatarURL, &bio,
 			&firstName, &lastName, &gender, &dateOfBirth, &country,
 			&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
+			&user.Verified, &user.FollowerCount, &user.FollowingCount,
 			&user.CreatedAt, &user.UpdatedAt,
 		)
 		if err != nil {
@@ -488,6 +503,7 @@ func (r *userRepository) GetByRole(ctx context.Context, role string, limit, offs
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
+		       verified, follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE role = $1
@@ -511,6 +527,7 @@ func (r *userRepository) GetByRole(ctx context.Context, role string, limit, offs
 			&avatarURL, &bio,
 			&firstName, &lastName, &gender, &dateOfBirth, &country,
 			&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
+			&user.Verified, &user.FollowerCount, &user.FollowingCount,
 			&user.CreatedAt, &user.UpdatedAt,
 		)
 		if err != nil {
