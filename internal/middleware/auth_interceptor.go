@@ -20,6 +20,11 @@ const (
 	HeaderAuthenticated = "X-Authenticated"
 )
 
+// Headers for service-to-service communication
+const (
+	HeaderServiceName = "X-Service-Name" // Name of the calling service
+)
+
 // NewAuthInterceptor creates a Connect interceptor that validates
 // authentication headers from the gateway for protected endpoints.
 // All endpoints are protected by default unless explicitly listed as public in config.
@@ -35,7 +40,35 @@ func NewAuthInterceptor(cfg *config.Config) connect.UnaryInterceptorFunc {
 				return next(ctx, req)
 			}
 
-			// All other endpoints require authentication
+			// Check if this is an internal-only endpoint (service-to-service only)
+			if cfg.Service.InternalEndpoints[procedure] {
+				// Internal endpoint - validate service header
+				serviceName := req.Header().Get(HeaderServiceName)
+				if serviceName == "" {
+					return nil, connect.NewError(
+						connect.CodePermissionDenied,
+						errors.New("internal endpoint - service header required"),
+					)
+				}
+
+				// Block if request has gateway auth headers (means it came via gateway routing)
+				// Gateway auth headers indicate the request was routed through the gateway
+				// Internal endpoints should only be accessible via direct service-to-service calls
+				userID := req.Header().Get(HeaderUserID)
+				authenticated := req.Header().Get(HeaderAuthenticated)
+				if userID != "" || authenticated != "" {
+					return nil, connect.NewError(
+						connect.CodePermissionDenied,
+						errors.New("internal endpoint - cannot be accessed via gateway"),
+					)
+				}
+
+				// Internal endpoint - skip user authentication
+				// Service-to-service calls don't need user context
+				return next(ctx, req)
+			}
+
+			// All other endpoints require user authentication via gateway
 			// Check for gateway auth headers
 			userID := req.Header().Get(HeaderUserID)
 			if userID == "" {

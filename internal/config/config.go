@@ -92,6 +92,8 @@ type ServiceConfig struct {
 	RateLimits         map[string]RateLimitConfig
 	PublicEndpoints    map[string]bool
 	AdminEndpoints     map[string][]string
+	InternalEndpoints  map[string]bool  // Service-to-service only RPCs
+	ServiceName        string           // Name of this service
 }
 
 type Config struct {
@@ -208,6 +210,8 @@ func Load() *Config {
 			RateLimits:         make(map[string]RateLimitConfig),
 			PublicEndpoints:    make(map[string]bool),
 			AdminEndpoints:     make(map[string][]string),
+			InternalEndpoints:  make(map[string]bool),
+			ServiceName:        getEnv("SERVICE_NAME", "user-service"),
 		},
 	}
 
@@ -264,7 +268,7 @@ func Load() *Config {
 		"/user.v1.UserService/RefreshToken":              true,
 	}
 
-	// Initialize Admin Endpoints
+	// Initialize Admin Endpoints (accessible via gateway with admin role)
 	cfg.Service.AdminEndpoints = map[string][]string{
 		"/user.v1.UserService/ListUsers":      {"admin", "super_admin"},
 		"/user.v1.UserService/DeleteUser":     {"admin", "super_admin"},
@@ -272,6 +276,12 @@ func Load() *Config {
 		"/user.v1.UserService/UpdateUserRole": {"super_admin"},
 		"/user.v1.UserService/BanUser":        {"admin", "super_admin"},
 		"/user.v1.UserService/UnbanUser":      {"admin", "super_admin"},
+	}
+
+	// Initialize Internal Endpoints (service-to-service only, NOT accessible via gateway)
+	cfg.Service.InternalEndpoints = map[string]bool{
+		"/user.v1.UserService/ValidateToken": true, // Gateway JWT validation
+		"/user.v1.UserService/GetUser":       true, // Service-to-service user lookup
 	}
 
 	return cfg
