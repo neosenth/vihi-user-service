@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,8 +54,9 @@ func NewOTPPublisher(brokers []string, emailTopic, smsTopic string, emailConfig 
 }
 
 // ensureTopics checks if topics exist and creates only the missing ones
+// ensureTopics checks if topics exist and creates only the missing ones
 func ensureTopics(brokers []string, topics []string) error {
-	// Dial the first broker
+	// Dial the first broker to check existing topics
 	conn, err := kafka.Dial("tcp", brokers[0])
 	if err != nil {
 		return fmt.Errorf("failed to dial broker: %w", err)
@@ -92,17 +91,11 @@ func ensureTopics(brokers []string, topics []string) error {
 		return nil
 	}
 
-	// Connect to the controller to create topics
-	controller, err := conn.Controller()
-	if err != nil {
-		return fmt.Errorf("failed to get controller: %w", err)
+	// Use kafka.Client to create topics (handles controller discovery automatically)
+	client := &kafka.Client{
+		Addr:    kafka.TCP(brokers...),
+		Timeout: 10 * time.Second,
 	}
-
-	controllerConn, err := kafka.Dial("tcp", net.JoinHostPort(controller.Host, strconv.Itoa(controller.Port)))
-	if err != nil {
-		return fmt.Errorf("failed to dial controller: %w", err)
-	}
-	defer controllerConn.Close()
 
 	var topicConfigs []kafka.TopicConfig
 	for _, topic := range missingTopics {
@@ -113,8 +106,22 @@ func ensureTopics(brokers []string, topics []string) error {
 		})
 	}
 
-	if err := controllerConn.CreateTopics(topicConfigs...); err != nil {
+	resp, err := client.CreateTopics(context.Background(), &kafka.CreateTopicsRequest{
+		Topics: topicConfigs,
+	})
+	if err != nil {
 		return fmt.Errorf("failed to create topics: %w", err)
+	}
+
+	// Check for individual topic errors
+	for _, err := range resp.Errors {
+		if err != nil {
+			// If topic already exists, ignore it (race condition)
+			if kErr, ok := err.(kafka.Error); ok && kErr == kafka.TopicAlreadyExists {
+				continue
+			}
+			return fmt.Errorf("failed to create topic: %w", err)
+		}
 	}
 
 	return nil
