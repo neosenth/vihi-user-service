@@ -139,13 +139,16 @@ func main() {
 	smsOTPConfig := &kafkapkg.SMSOTPConfig{
 		ExpiryMinutes: cfg.OTP.ExpiryMinutes, // Using shared minutes
 	}
-	kafkaPublisher := kafkapkg.NewOTPPublisher(
+	kafkaPublisher, err := kafkapkg.NewOTPPublisher(
 		cfg.Kafka.Brokers,
 		cfg.Kafka.EmailTopic,
 		cfg.Kafka.SMSTopic,
 		emailOTPConfig,
 		smsOTPConfig,
 	)
+	if err != nil {
+		log.Fatalf("Failed to initialize Kafka publisher: %v", err)
+	}
 	defer kafkaPublisher.Close()
 
 	// Ping Kafka to ensure connection

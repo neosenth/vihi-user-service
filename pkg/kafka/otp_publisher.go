@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,7 +31,17 @@ type OTPPublisher struct {
 	smsConfig   *SMSOTPConfig
 }
 
-func NewOTPPublisher(brokers []string, emailTopic, smsTopic string, emailConfig *EmailOTPConfig, smsConfig *SMSOTPConfig) *OTPPublisher {
+func NewOTPPublisher(brokers []string, emailTopic, smsTopic string, emailConfig *EmailOTPConfig, smsConfig *SMSOTPConfig) (*OTPPublisher, error) {
+	if len(brokers) == 0 {
+		return nil, fmt.Errorf("no brokers provided")
+	}
+
+	// Ensure topics exist
+	topics := []string{emailTopic, smsTopic}
+	if err := ensureTopics(brokers, topics); err != nil {
+		return nil, fmt.Errorf("failed to ensure topics: %w", err)
+	}
+
 	writer := &kafka.Writer{
 		Addr:     kafka.TCP(brokers...),
 		Balancer: &kafka.LeastBytes{},
@@ -40,7 +52,72 @@ func NewOTPPublisher(brokers []string, emailTopic, smsTopic string, emailConfig 
 		smsTopic:    smsTopic,
 		emailConfig: emailConfig,
 		smsConfig:   smsConfig,
+	}, nil
+}
+
+// ensureTopics checks if topics exist and creates only the missing ones
+func ensureTopics(brokers []string, topics []string) error {
+	// Dial the first broker
+	conn, err := kafka.Dial("tcp", brokers[0])
+	if err != nil {
+		return fmt.Errorf("failed to dial broker: %w", err)
 	}
+	defer conn.Close()
+
+	// Get list of existing partitions (and thus topics)
+	partitions, err := conn.ReadPartitions()
+	if err != nil {
+		return fmt.Errorf("failed to read partitions: %w", err)
+	}
+
+	existingTopics := make(map[string]bool)
+	for _, p := range partitions {
+		existingTopics[p.Topic] = true
+	}
+
+	// Identify missing topics
+	var missingTopics []string
+	seen := make(map[string]bool)
+	for _, topic := range topics {
+		if topic == "" {
+			continue
+		}
+		if !existingTopics[topic] && !seen[topic] {
+			missingTopics = append(missingTopics, topic)
+			seen[topic] = true
+		}
+	}
+
+	if len(missingTopics) == 0 {
+		return nil
+	}
+
+	// Connect to the controller to create topics
+	controller, err := conn.Controller()
+	if err != nil {
+		return fmt.Errorf("failed to get controller: %w", err)
+	}
+
+	controllerConn, err := kafka.Dial("tcp", net.JoinHostPort(controller.Host, strconv.Itoa(controller.Port)))
+	if err != nil {
+		return fmt.Errorf("failed to dial controller: %w", err)
+	}
+	defer controllerConn.Close()
+
+	var topicConfigs []kafka.TopicConfig
+	for _, topic := range missingTopics {
+		topicConfigs = append(topicConfigs, kafka.TopicConfig{
+			Topic:             topic,
+			NumPartitions:     3,
+			ReplicationFactor: 1,
+		})
+	}
+
+	if err := controllerConn.CreateTopics(topicConfigs...); err != nil {
+		return fmt.Errorf("failed to create topics: %w", err)
+	}
+
+	return nil
 }
 
 // SMSOTPMessage represents the SMS OTP message format
