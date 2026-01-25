@@ -509,7 +509,7 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 		if user.Email == nil {
 			return "", errutil.NewInternalError(ctx, "user has no email")
 		}
-		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, otpType, "Verification Code"); err != nil {
+		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, "NEOSENTH_OTP", "Account Verification Code"); err != nil {
 			// Log error but don't fail the operation since OTP is created?
 			// Ideally we should fail, but for now lets return error
 			return "", err
@@ -518,7 +518,7 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 		if user.Phone == nil {
 			return "", errutil.NewInternalError(ctx, "user has no phone")
 		}
-		if err := s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, code, otpType); err != nil {
+		if err := s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, code, "NEOSENTH_OTP"); err != nil {
 			return "", err
 		}
 	default:
