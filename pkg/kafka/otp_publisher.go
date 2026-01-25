@@ -103,10 +103,24 @@ func (p *OTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateNa
 		return fmt.Errorf("failed to marshal SMS OTP message: %w", err)
 	}
 
+	ce := CloudEventEnvelope{
+		SpecVersion: "1.0",
+		Type:        "vihi.notification.sms.command",
+		Source:      "/services/user-service",
+		ID:          message.MessageID,
+		Time:        time.Now(), // Using current time, though message has Timestamp string
+		Data:        json.RawMessage(value),
+	}
+
+	ceBytes, err := json.Marshal(ce)
+	if err != nil {
+		return fmt.Errorf("failed to marshal CloudEvent: %w", err)
+	}
+
 	msg := kafka.Message{
 		Topic: p.smsTopic,
 		Key:   []byte(phone),
-		Value: value,
+		Value: ceBytes,
 	}
 
 	if err := p.writer.WriteMessages(ctx, msg); err != nil {
@@ -114,6 +128,16 @@ func (p *OTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateNa
 	}
 
 	return nil
+}
+
+// CloudEventEnvelope represents the CloudEvents v1.0 structure
+type CloudEventEnvelope struct {
+	SpecVersion string          `json:"specversion"`
+	Type        string          `json:"type"`
+	Source      string          `json:"source"`
+	ID          string          `json:"id"`
+	Time        time.Time       `json:"time"`
+	Data        json.RawMessage `json:"data"`
 }
 
 // PublishEmailOTP publishes an Email OTP message to Kafka
@@ -140,10 +164,24 @@ func (p *OTPPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp
 		return fmt.Errorf("failed to marshal email OTP message: %w", err)
 	}
 
+	ce := CloudEventEnvelope{
+		SpecVersion: "1.0",
+		Type:        "vihi.notification.email.command",
+		Source:      "/services/user-service",
+		ID:          message.MessageID,
+		Time:        time.Now(),
+		Data:        json.RawMessage(value),
+	}
+
+	ceBytes, err := json.Marshal(ce)
+	if err != nil {
+		return fmt.Errorf("failed to marshal CloudEvent: %w", err)
+	}
+
 	msg := kafka.Message{
 		Topic: p.emailTopic,
 		Key:   []byte(email),
-		Value: value,
+		Value: ceBytes,
 	}
 
 	if err := p.writer.WriteMessages(ctx, msg); err != nil {
