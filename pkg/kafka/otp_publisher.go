@@ -34,12 +34,6 @@ func NewOTPPublisher(brokers []string, emailTopic, smsTopic string, emailConfig 
 		return nil, fmt.Errorf("no brokers provided")
 	}
 
-	// Ensure topics exist
-	topics := []string{emailTopic, smsTopic}
-	if err := ensureTopics(brokers, topics); err != nil {
-		return nil, fmt.Errorf("failed to ensure topics: %w", err)
-	}
-
 	writer := &kafka.Writer{
 		Addr:     kafka.TCP(brokers...),
 		Balancer: &kafka.LeastBytes{},
@@ -54,78 +48,6 @@ func NewOTPPublisher(brokers []string, emailTopic, smsTopic string, emailConfig 
 }
 
 // ensureTopics checks if topics exist and creates only the missing ones
-// ensureTopics checks if topics exist and creates only the missing ones
-func ensureTopics(brokers []string, topics []string) error {
-	// Dial the first broker to check existing topics
-	conn, err := kafka.Dial("tcp", brokers[0])
-	if err != nil {
-		return fmt.Errorf("failed to dial broker: %w", err)
-	}
-	defer conn.Close()
-
-	// Get list of existing partitions (and thus topics)
-	partitions, err := conn.ReadPartitions()
-	if err != nil {
-		return fmt.Errorf("failed to read partitions: %w", err)
-	}
-
-	existingTopics := make(map[string]bool)
-	for _, p := range partitions {
-		existingTopics[p.Topic] = true
-	}
-
-	// Identify missing topics
-	var missingTopics []string
-	seen := make(map[string]bool)
-	for _, topic := range topics {
-		if topic == "" {
-			continue
-		}
-		if !existingTopics[topic] && !seen[topic] {
-			missingTopics = append(missingTopics, topic)
-			seen[topic] = true
-		}
-	}
-
-	if len(missingTopics) == 0 {
-		return nil
-	}
-
-	// Use kafka.Client to create topics (handles controller discovery automatically)
-	client := &kafka.Client{
-		Addr:    kafka.TCP(brokers...),
-		Timeout: 10 * time.Second,
-	}
-
-	var topicConfigs []kafka.TopicConfig
-	for _, topic := range missingTopics {
-		topicConfigs = append(topicConfigs, kafka.TopicConfig{
-			Topic:             topic,
-			NumPartitions:     3,
-			ReplicationFactor: 1,
-		})
-	}
-
-	resp, err := client.CreateTopics(context.Background(), &kafka.CreateTopicsRequest{
-		Topics: topicConfigs,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create topics: %w", err)
-	}
-
-	// Check for individual topic errors
-	for _, err := range resp.Errors {
-		if err != nil {
-			// If topic already exists, ignore it (race condition)
-			if kErr, ok := err.(kafka.Error); ok && kErr == kafka.TopicAlreadyExists {
-				continue
-			}
-			return fmt.Errorf("failed to create topic: %w", err)
-		}
-	}
-
-	return nil
-}
 
 // SMSOTPMessage represents the SMS OTP message format
 type SMSOTPMessage struct {
