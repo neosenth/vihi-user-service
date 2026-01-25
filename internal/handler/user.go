@@ -35,16 +35,43 @@ func NewUserHandler(service *service.UserService, cfg *config.Config) *UserHandl
 
 // User CRUD operations
 
-// CreateUser handles the registration of a new user in the system.
+// Register handles the registration of a new user in the system.
 // It takes user credentials and returns the created user profile.
-func (h *UserHandler) CreateUser(ctx context.Context, req *connect.Request[userv1.CreateUserRequest]) (*connect.Response[userv1.CreateUserResponse], error) {
-	user, err := h.service.CreateUser(ctx, req.Msg.Username, req.Msg.Email, req.Msg.Password, req.Msg.Phone)
+func (h *UserHandler) Register(ctx context.Context, req *connect.Request[userv1.RegisterRequest]) (*connect.Response[userv1.RegisterResponse], error) {
+	user, err := h.service.Register(ctx, req.Msg.Username, req.Msg.Email, req.Msg.Password, req.Msg.Phone)
 	if err != nil {
 		return nil, err
 	}
 
-	return connect.NewResponse(&userv1.CreateUserResponse{
+	return connect.NewResponse(&userv1.RegisterResponse{
 		User: toProtoUser(user),
+	}), nil
+}
+
+func (h *UserHandler) ResendRegisterOTP(ctx context.Context, req *connect.Request[userv1.ResendRegisterOTPRequest]) (*connect.Response[userv1.ResendRegisterOTPResponse], error) {
+	success, msg, retryAfter, err := h.service.ResendRegisterOTP(ctx, req.Msg.Email)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.ResendRegisterOTPResponse{
+		Success:           success,
+		Message:           msg,
+		RetryAfterSeconds: retryAfter,
+	}), nil
+}
+
+func (h *UserHandler) VerifyRegisterOTP(ctx context.Context, req *connect.Request[userv1.VerifyRegisterOTPRequest]) (*connect.Response[userv1.VerifyRegisterOTPResponse], error) {
+	user, accessToken, refreshToken, expiresAt, err := h.service.VerifyRegisterOTP(ctx, req.Msg.Email, req.Msg.Code)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.VerifyRegisterOTPResponse{
+		User:         toProtoUser(user),
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		ExpiresAt:    expiresAt.Unix(),
 	}), nil
 }
 

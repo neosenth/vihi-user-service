@@ -35,6 +35,7 @@ type UserRepository interface {
 	Ban(ctx context.Context, userID, bannedBy uuid.UUID, reason string, until *time.Time) error
 	Unban(ctx context.Context, userID uuid.UUID) error
 	UnlinkGoogle(ctx context.Context, userID uuid.UUID) error
+	MarkVerified(ctx context.Context, userID uuid.UUID) error
 	SetDeletionPending(ctx context.Context, userID uuid.UUID, scheduledAt time.Time) error
 	CancelDeletion(ctx context.Context, userID uuid.UUID) error
 }
@@ -621,6 +622,23 @@ func (r *userRepository) CancelDeletion(ctx context.Context, userID uuid.UUID) e
 		UPDATE users
 		SET deletion_pending = FALSE, deletion_scheduled_at = NULL, 
 		    deletion_requested_at = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`
+	result, err := r.db.ExecContext(ctx, query, userID)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
+}
+
+func (r *userRepository) MarkVerified(ctx context.Context, userID uuid.UUID) error {
+	query := `
+		UPDATE users
+		SET verified = TRUE, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1
 	`
 	result, err := r.db.ExecContext(ctx, query, userID)

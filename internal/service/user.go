@@ -69,7 +69,7 @@ func NewUserService(
 
 // User CRUD operations
 
-func (s *UserService) CreateUser(ctx context.Context, username, email, pwd, phone string) (*models.User, error) {
+func (s *UserService) Register(ctx context.Context, username, email, pwd, phone string) (*models.User, error) {
 	// Check if user exists
 	_, err := s.userRepo.GetByEmail(ctx, email)
 	if err == nil {
@@ -93,7 +93,7 @@ func (s *UserService) CreateUser(ctx context.Context, username, email, pwd, phon
 		return nil, err
 	}
 
-	// Create user
+	// Create user (Unverified by default)
 	emailPtr := &email
 	passwordHashPtr := &passwordHash
 	phonePtr := &phone
@@ -104,6 +104,7 @@ func (s *UserService) CreateUser(ctx context.Context, username, email, pwd, phon
 		Phone:        phonePtr,
 		PasswordHash: passwordHashPtr,
 		AuthProvider: "local",
+		Verified:     false,
 		CreatedAt:    time.Now(),
 		UpdatedAt:    time.Now(),
 	}
@@ -112,7 +113,150 @@ func (s *UserService) CreateUser(ctx context.Context, username, email, pwd, phon
 		return nil, err
 	}
 
+	// Send Verification OTP
+	_, err = s.SendOTP(ctx, user.ID, "email_verification", "email")
+	if err != nil {
+		// Compensation: invalid state (registration succeeded but verification failed).
+		// Delete the user so the client can retry cleanly.
+		_ = s.userRepo.Delete(ctx, user.ID)
+		return nil, err
+	}
+
 	return user, nil
+}
+
+func (s *UserService) ResendRegisterOTP(ctx context.Context, email string) (bool, string, int64, error) {
+	user, err := s.userRepo.GetByEmail(ctx, email)
+	if err != nil {
+		return false, "", 0, err
+	}
+
+	if user.Verified {
+		return false, "User already verified", 0, errutil.ErrPermissionDenied
+	}
+
+	// 1. Check for existing valid OTP (unexpired and unverified)
+	existingOTP, err := s.otpRepo.GetLatestByUserAndType(ctx, user.ID, "email_verification")
+	if err != nil && err != errutil.ErrNotFound {
+		return false, "", 0, err
+	}
+
+	if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
+		// Check cooldown
+		timeSinceLastSent := time.Since(existingOTP.LastSentAt)
+		if timeSinceLastSent < s.config.OTP.Cooldown {
+			retryAfter := int64(s.config.OTP.Cooldown.Seconds() - timeSinceLastSent.Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			return false, "Please wait before resending OTP", retryAfter, nil
+		}
+
+		// Cooldown passed - resend same OTP
+		if user.Email == nil {
+			return false, "", 0, errutil.NewInternalError(ctx, "user has no email")
+		}
+		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, existingOTP.Code, "email_verification", "Verify your email"); err != nil {
+			return false, "", 0, err
+		}
+
+		// Update last_sent_at
+		if err := s.otpRepo.UpdateLastSentAt(ctx, existingOTP.ID); err != nil {
+			return false, "", 0, err
+		}
+
+		return true, "OTP resent successfully", int64(s.config.OTP.Cooldown.Seconds()), nil
+	}
+
+	// 2. No valid OTP exists - generate new one
+	// Rate limit: max 5 OTP requests per 10 minutes
+	recentCount, err := s.otpRepo.CountRecentByUserAndType(ctx, user.ID, "email_verification", 10*time.Minute)
+	if err != nil {
+		return false, "", 0, err
+	}
+	if recentCount >= 5 {
+		return false, "", 600, errutil.NewRateLimitError(ctx, "too many OTP requests", 600)
+	}
+
+	// Generate new OTP
+	code, err := otp.GenerateNumericOTP(6)
+	if err != nil {
+		return false, "", 0, err
+	}
+
+	now := time.Now()
+	otpModel := &models.OTP{
+		ID:         uuid.New(),
+		UserID:     user.ID,
+		Code:       code,
+		Type:       "email_verification",
+		Channel:    "email",
+		Attempts:   0,
+		ExpiresAt:  now.Add(s.config.OTP.Expiry),
+		LastSentAt: now,
+		CreatedAt:  now,
+	}
+
+	if err := s.otpRepo.CreateAndInvalidatePrevious(ctx, otpModel); err != nil {
+		return false, "", 0, err
+	}
+
+	if user.Email == nil {
+		return false, "", 0, errutil.NewInternalError(ctx, "user has no email")
+	}
+	if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, "email_verification", "Verify your email"); err != nil {
+		return false, "", 0, err
+	}
+
+	return true, "OTP sent successfully", int64(s.config.OTP.Cooldown.Seconds()), nil
+}
+
+func (s *UserService) VerifyRegisterOTP(ctx context.Context, email, code string) (*models.User, string, string, time.Time, error) {
+	user, err := s.userRepo.GetByEmail(ctx, email)
+	if err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+
+	if user.Verified {
+		return nil, "", "", time.Time{}, errutil.ErrPermissionDenied
+	}
+
+	// Verify OTP
+	verified, err := s.VerifyOTP(ctx, user.ID, code, "email_verification")
+	if err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+	if !verified {
+		return nil, "", "", time.Time{}, errutil.ErrUnauthenticated
+	}
+
+	// Generate tokens (Log the user in)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Role)
+	if err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+
+	refreshToken, refreshExpires, err := s.jwtManager.GenerateRefreshToken(user.ID, user.Role)
+	if err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+
+	// Create session
+	session := &models.Session{
+		ID:           uuid.New(),
+		UserID:       user.ID,
+		Token:        accessToken,
+		RefreshToken: refreshToken,
+		ExpiresAt:    refreshExpires,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+
+	if err := s.sessionRepo.Create(ctx, session); err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+
+	return user, accessToken, refreshToken, accessExpires, nil
 }
 
 func (s *UserService) GetUser(ctx context.Context, id uuid.UUID) (*models.User, error) {
@@ -198,6 +342,11 @@ func (s *UserService) Authenticate(ctx context.Context, email, pwd string) (*mod
 
 	if user.PasswordHash == nil || !password.Verify(pwd, *user.PasswordHash) {
 		return nil, "", "", time.Time{}, errutil.ErrUnauthenticated
+	}
+
+	// Check if user is verified
+	if !user.Verified {
+		return nil, "", "", time.Time{}, errutil.NewPermissionDeniedError(ctx, "account not verified", nil)
 	}
 
 	// Check if user is banned
@@ -335,17 +484,45 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 	}
 
 	otpModel := &models.OTP{
-		ID:        uuid.New(),
-		UserID:    userID,
-		Code:      code,
-		Type:      otpType,
-		Channel:   channel,
-		ExpiresAt: time.Now().Add(s.config.OTP.Expiry),
-		CreatedAt: time.Now(),
+		ID:         uuid.New(),
+		UserID:     userID,
+		Code:       code,
+		Type:       otpType,
+		Channel:    channel,
+		ExpiresAt:  time.Now().Add(s.config.OTP.Expiry),
+		CreatedAt:  time.Now(),
+		LastSentAt: time.Now(),
 	}
 
 	if err := s.otpRepo.Create(ctx, otpModel); err != nil {
 		return "", err
+	}
+
+	// Publish to Kafka based on channel
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+
+	switch channel {
+	case "email":
+		if user.Email == nil {
+			return "", errutil.NewInternalError(ctx, "user has no email")
+		}
+		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, otpType, "Verification Code"); err != nil {
+			// Log error but don't fail the operation since OTP is created?
+			// Ideally we should fail, but for now lets return error
+			return "", err
+		}
+	case "sms":
+		if user.Phone == nil {
+			return "", errutil.NewInternalError(ctx, "user has no phone")
+		}
+		if err := s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, code, otpType); err != nil {
+			return "", err
+		}
+	default:
+		return "", errutil.NewInternalError(ctx, "invalid OTP channel")
 	}
 
 	return code, nil
@@ -363,6 +540,13 @@ func (s *UserService) VerifyOTP(ctx context.Context, userID uuid.UUID, code, otp
 
 	if err := s.otpRepo.Verify(ctx, otpModel.ID); err != nil {
 		return false, err
+	}
+
+	// specific handling for email verification
+	if otpType == "email_verification" {
+		if err := s.userRepo.MarkVerified(ctx, userID); err != nil {
+			return false, err
+		}
 	}
 
 	return true, nil
@@ -569,6 +753,7 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 			Username:     username,
 			Phone:        phonePtr, // Phone is set only after verification
 			AuthProvider: "phone",
+			Verified:     true, // Phone login implies verification
 			CreatedAt:    time.Now(),
 			UpdatedAt:    time.Now(),
 		}
@@ -714,6 +899,7 @@ func (s *UserService) GoogleAuth(ctx context.Context, idToken, deviceID, deviceN
 				Email:        emailPtr, // Email from Google is considered verified
 				GoogleID:     googleIDPtr,
 				AuthProvider: "google",
+				Verified:     true, // Google login from token implies verification
 				CreatedAt:    time.Now(),
 				UpdatedAt:    time.Now(),
 			}
@@ -820,6 +1006,7 @@ func (s *UserService) GoogleAuthCallback(ctx context.Context, code, redirectURI,
 				Email:        emailPtr, // Email from Google is considered verified
 				GoogleID:     googleIDPtr,
 				AuthProvider: "google",
+				Verified:     true, // Google login from token implies verification
 				CreatedAt:    time.Now(),
 				UpdatedAt:    time.Now(),
 			}
