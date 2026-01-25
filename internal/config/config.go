@@ -92,8 +92,8 @@ type ServiceConfig struct {
 	RateLimits         map[string]RateLimitConfig
 	PublicEndpoints    map[string]bool
 	AdminEndpoints     map[string][]string
-	InternalEndpoints  map[string]bool  // Service-to-service only RPCs
-	ServiceName        string           // Name of this service
+	InternalEndpoints  map[string]bool // Service-to-service only RPCs
+	ServiceName        string          // Name of this service
 }
 
 type Config struct {
@@ -229,9 +229,17 @@ func Load() *Config {
 			Limit:  getEnvAsInt("RL_VERIFY_OTP_LIMIT", 10),
 			Window: getEnvAsDuration("RL_VERIFY_OTP_WINDOW", 15*time.Minute),
 		},
-		"/user.v1.UserService/CreateUser": {
-			Limit:  getEnvAsInt("RL_CREATE_USER_LIMIT", 5),
-			Window: getEnvAsDuration("RL_CREATE_USER_WINDOW", 24*time.Hour),
+		"/user.v1.UserService/Register": {
+			Limit:  getEnvAsInt("RL_REGISTER_LIMIT", 5),
+			Window: getEnvAsDuration("RL_REGISTER_WINDOW", 24*time.Hour),
+		},
+		"/user.v1.UserService/ResendRegisterOTP": {
+			Limit:  getEnvAsInt("RL_RESEND_REGISTER_OTP_LIMIT", 5),
+			Window: getEnvAsDuration("RL_RESEND_REGISTER_OTP_WINDOW", 1*time.Hour),
+		},
+		"/user.v1.UserService/VerifyRegisterOTP": {
+			Limit:  getEnvAsInt("RL_VERIFY_REGISTER_OTP_LIMIT", 10),
+			Window: getEnvAsDuration("RL_VERIFY_REGISTER_OTP_WINDOW", 15*time.Minute),
 		},
 		"/user.v1.UserService/SendPhoneLoginOTP": {
 			Limit:  getEnvAsInt("RL_PHONE_OTP_LIMIT", 20),
@@ -253,7 +261,9 @@ func Load() *Config {
 
 	// Initialize Public Endpoints
 	cfg.Service.PublicEndpoints = map[string]bool{
-		"/user.v1.UserService/CreateUser":                true,
+		"/user.v1.UserService/Register":                  true,
+		"/user.v1.UserService/ResendRegisterOTP":         true,
+		"/user.v1.UserService/VerifyRegisterOTP":         true,
 		"/user.v1.UserService/Authenticate":              true,
 		"/user.v1.UserService/ValidateToken":             true,
 		"/user.v1.UserService/SendPhoneLoginOTP":         true,
