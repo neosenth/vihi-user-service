@@ -156,7 +156,7 @@ func (s *UserService) ResendRegisterOTP(ctx context.Context, email string) (bool
 		if user.Email == nil {
 			return false, "", 0, errutil.NewInternalError(ctx, "user has no email")
 		}
-		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, existingOTP.Code, "email_verification", "Verify your email"); err != nil {
+		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, existingOTP.Code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
 			return false, "", 0, err
 		}
 
@@ -204,7 +204,7 @@ func (s *UserService) ResendRegisterOTP(ctx context.Context, email string) (bool
 	if user.Email == nil {
 		return false, "", 0, errutil.NewInternalError(ctx, "user has no email")
 	}
-	if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, "email_verification", "Verify your email"); err != nil {
+	if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
 		return false, "", 0, err
 	}
 
@@ -509,7 +509,7 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 		if user.Email == nil {
 			return "", errutil.NewInternalError(ctx, "user has no email")
 		}
-		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, "NEOSENTH_OTP", "Account Verification Code"); err != nil {
+		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
 			// Log error but don't fail the operation since OTP is created?
 			// Ideally we should fail, but for now lets return error
 			return "", err
@@ -518,7 +518,7 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 		if user.Phone == nil {
 			return "", errutil.NewInternalError(ctx, "user has no phone")
 		}
-		if err := s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, code, "NEOSENTH_OTP"); err != nil {
+		if err := s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.OTP.SMSVerificationTemplate); err != nil {
 			return "", err
 		}
 	default:
