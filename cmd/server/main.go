@@ -41,6 +41,8 @@ func main() {
 	// Load centralized configuration
 	cfg := config.Load()
 
+	log.Printf("Auth Config: AccessTokenExpiry=%v, RefreshTokenExpiry=%v", cfg.Auth.AccessTokenExpiry, cfg.Auth.RefreshTokenExpiry)
+
 	// Initialize Redis for rate limiting
 	var redisClient *redis.Client
 	redisCtx, redisCancel := context.WithTimeout(context.Background(), 5*time.Second)
