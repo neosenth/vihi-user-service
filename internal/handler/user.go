@@ -96,7 +96,7 @@ func (h *UserHandler) GetUser(ctx context.Context, req *connect.Request[userv1.G
 	}
 
 	return connect.NewResponse(&userv1.GetUserResponse{
-		User: toProtoUser(user),
+		User: toPublicUser(user),
 	}), nil
 }
 
@@ -232,9 +232,9 @@ func (h *UserHandler) ListUsers(ctx context.Context, req *connect.Request[userv1
 		return nil, err
 	}
 
-	protoUsers := make([]*userv1.User, len(users))
+	protoUsers := make([]*userv1.PublicUser, len(users))
 	for i, u := range users {
-		protoUsers[i] = toProtoUser(u)
+		protoUsers[i] = toPublicUser(u)
 	}
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
@@ -422,9 +422,9 @@ func (h *UserHandler) GetFollowers(ctx context.Context, req *connect.Request[use
 		return nil, err
 	}
 
-	protoUsers := make([]*userv1.User, len(users))
+	protoUsers := make([]*userv1.PublicUser, len(users))
 	for i, u := range users {
-		protoUsers[i] = toProtoUser(u)
+		protoUsers[i] = toPublicUser(u)
 	}
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
@@ -472,9 +472,9 @@ func (h *UserHandler) GetFollowing(ctx context.Context, req *connect.Request[use
 		return nil, err
 	}
 
-	protoUsers := make([]*userv1.User, len(users))
+	protoUsers := make([]*userv1.PublicUser, len(users))
 	for i, u := range users {
-		protoUsers[i] = toProtoUser(u)
+		protoUsers[i] = toPublicUser(u)
 	}
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
@@ -963,6 +963,25 @@ func toProtoUser(u *models.User) *userv1.User {
 	return p
 }
 
+// toPublicUser converts an internal User model to its Public Protobuf representation (safe for public exposure).
+func toPublicUser(u *models.User) *userv1.PublicUser {
+	if u == nil {
+		return nil
+	}
+
+	return &userv1.PublicUser{
+		Id:             u.ID.String(),
+		Username:       u.Username,
+		AvatarUrl:      getStringValue(u.AvatarURL),
+		Bio:            getStringValue(u.Bio),
+		CreatedAt:      u.CreatedAt.Unix(),
+		FirstName:      getStringValue(u.FirstName),
+		LastName:       getStringValue(u.LastName),
+		FollowerCount:  u.FollowerCount,
+		FollowingCount: u.FollowingCount,
+	}
+}
+
 // getStringValue safely gets string value from pointer
 func getStringValue(s *string) string {
 	if s == nil {
@@ -1067,7 +1086,7 @@ func (h *UserHandler) GetUserByUsername(ctx context.Context, req *connect.Reques
 	}
 
 	return connect.NewResponse(&userv1.GetUserByUsernameResponse{
-		User: toProtoUser(user),
+		User: toPublicUser(user),
 	}), nil
 }
 
@@ -1106,9 +1125,9 @@ func (h *UserHandler) SearchUsers(ctx context.Context, req *connect.Request[user
 		return nil, err
 	}
 
-	protoUsers := make([]*userv1.User, len(users))
+	protoUsers := make([]*userv1.PublicUser, len(users))
 	for i, u := range users {
-		protoUsers[i] = toProtoUser(u)
+		protoUsers[i] = toPublicUser(u)
 	}
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
@@ -1255,9 +1274,9 @@ func (h *UserHandler) GetBlockedUsers(ctx context.Context, req *connect.Request[
 		return nil, err
 	}
 
-	protoUsers := make([]*userv1.User, len(users))
+	protoUsers := make([]*userv1.PublicUser, len(users))
 	for i, u := range users {
-		protoUsers[i] = toProtoUser(u)
+		protoUsers[i] = toPublicUser(u)
 	}
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
