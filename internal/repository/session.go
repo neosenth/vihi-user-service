@@ -201,11 +201,11 @@ func (r *sessionRepository) DeleteExpired(ctx context.Context) error {
 func (r *sessionRepository) Update(ctx context.Context, session *models.Session) error {
 	query := `
 		UPDATE sessions
-		SET token = $2, refresh_token = $3, device_id = $4, device_name = $5, ip_address = $6, user_agent = $7, updated_at = CURRENT_TIMESTAMP
+		SET token = $2, refresh_token = $3, expires_at = $4, device_id = $5, device_name = $6, ip_address = $7, user_agent = $8, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1
 	`
 	_, err := r.db.ExecContext(ctx, query,
-		session.ID, session.Token, session.RefreshToken,
+		session.ID, session.Token, session.RefreshToken, session.ExpiresAt,
 		session.DeviceID, session.DeviceName, session.IPAddress, session.UserAgent,
 	)
 	return err

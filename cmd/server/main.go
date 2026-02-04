@@ -116,10 +116,9 @@ func main() {
 	defer db.Close()
 
 	// Initialize Repositories
-	// Initialize Repositories
 	userRepo := repository.NewUserRepository(db)
-	// sessionRepo := redisrepo.NewSessionRepo(redisClient, cfg.Redis.KeyPrefix) // TODO: Find where this is or if it should be SQL
-	sessionRepo := repository.NewSessionRepository(db) // Fallback to SQL for now if Redis not found, or maybe it IS SQL?
+	sessionRepo := repository.NewSessionRepository(db)
+	sessionCache := repository.NewSessionCache(redisClient, cfg.Redis.KeyPrefix)
 	followRepo := repository.NewFollowRepository(db)
 	otpRepo := repository.NewOTPRepository(db)
 	phoneOTPRepo := repository.NewPhoneOTPRepository(db)
@@ -189,6 +188,7 @@ func main() {
 	userService := service.NewUserService(
 		userRepo,
 		sessionRepo,
+		sessionCache,
 		followRepo,
 		otpRepo,
 		phoneOTPRepo,

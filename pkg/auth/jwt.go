@@ -14,8 +14,9 @@ var (
 )
 
 type JWTClaims struct {
-	UserID string `json:"user_id"`
-	Role   string `json:"role"` // User role for RBAC
+	UserID   string `json:"user_id"`
+	Username string `json:"username"`
+	Role     string `json:"role"` // User role for RBAC
 	jwt.RegisteredClaims
 }
 
@@ -33,11 +34,12 @@ func NewJWTManager(secretKey string, accessExpiry, refreshExpiry time.Duration) 
 	}
 }
 
-func (m *JWTManager) GenerateAccessToken(userID uuid.UUID, role string) (string, time.Time, error) {
+func (m *JWTManager) GenerateAccessToken(userID uuid.UUID, username, role string) (string, time.Time, error) {
 	expiresAt := time.Now().Add(m.accessExpiry)
 	claims := &JWTClaims{
-		UserID: userID.String(),
-		Role:   role,
+		UserID:   userID.String(),
+		Username: username,
+		Role:     role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),

@@ -26,6 +26,7 @@ import (
 type UserService struct {
 	userRepo       repository.UserRepository
 	sessionRepo    repository.SessionRepository
+	sessionCache   repository.SessionCache
 	followRepo     repository.FollowRepository
 	otpRepo        repository.OTPRepository
 	phoneOTPRepo   repository.PhoneOTPRepository
@@ -41,6 +42,7 @@ type UserService struct {
 func NewUserService(
 	userRepo repository.UserRepository,
 	sessionRepo repository.SessionRepository,
+	sessionCache repository.SessionCache,
 	followRepo repository.FollowRepository,
 	otpRepo repository.OTPRepository,
 	phoneOTPRepo repository.PhoneOTPRepository,
@@ -54,6 +56,7 @@ func NewUserService(
 	return &UserService{
 		userRepo:       userRepo,
 		sessionRepo:    sessionRepo,
+		sessionCache:   sessionCache,
 		followRepo:     followRepo,
 		otpRepo:        otpRepo,
 		phoneOTPRepo:   phoneOTPRepo,
@@ -221,7 +224,7 @@ func (s *UserService) VerifyRegisterOTP(ctx context.Context, email, code string)
 		return nil, "", "", time.Time{}, errutil.ErrPermissionDenied
 	}
 
-	// Verify OTP
+	// Verify OTP (also calls MarkVerified for email_verification)
 	verified, err := s.VerifyOTP(ctx, user.ID, code, "email_verification")
 	if err != nil {
 		return nil, "", "", time.Time{}, err
@@ -230,8 +233,14 @@ func (s *UserService) VerifyRegisterOTP(ctx context.Context, email, code string)
 		return nil, "", "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
+	// Re-fetch user so response has Verified=true
+	user, err = s.userRepo.GetByID(ctx, user.ID)
+	if err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+
 	// Generate tokens (Log the user in)
-	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Role)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Username, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, err
 	}
@@ -254,6 +263,9 @@ func (s *UserService) VerifyRegisterOTP(ctx context.Context, email, code string)
 
 	if err := s.sessionRepo.Create(ctx, session); err != nil {
 		return nil, "", "", time.Time{}, err
+	}
+	if err := s.sessionCache.SetAccessToken(ctx, accessToken, s.config.Auth.AccessTokenExpiry); err != nil {
+		// Best-effort; session is in DB, Redis write failed
 	}
 
 	return user, accessToken, refreshToken, accessExpires, nil
@@ -355,7 +367,7 @@ func (s *UserService) Authenticate(ctx context.Context, email, pwd string) (*mod
 	}
 
 	// Generate tokens (include role for RBAC)
-	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Role)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Username, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, err
 	}
@@ -379,6 +391,9 @@ func (s *UserService) Authenticate(ctx context.Context, email, pwd string) (*mod
 	if err := s.sessionRepo.Create(ctx, session); err != nil {
 		return nil, "", "", time.Time{}, err
 	}
+	if err := s.sessionCache.SetAccessToken(ctx, accessToken, s.config.Auth.AccessTokenExpiry); err != nil {
+		// Best-effort
+	}
 
 	return user, accessToken, refreshToken, accessExpires, nil
 }
@@ -394,21 +409,10 @@ func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUI
 		return uuid.Nil, "", "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
-	// Check session exists
-	_, err = s.sessionRepo.GetByToken(ctx, token)
-	if err != nil {
+	// Redis-only: session must exist (invalidated tokens are removed from Redis)
+	exists, err := s.sessionCache.ExistsAccessToken(ctx, token)
+	if err != nil || !exists {
 		return uuid.Nil, "", "", time.Time{}, errutil.ErrUnauthenticated
-	}
-
-	// Get user to retrieve username and role
-	user, err := s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return uuid.Nil, "", "", time.Time{}, errutil.ErrUnauthenticated
-	}
-
-	// Check if user is banned
-	if err := s.checkUserBanned(ctx, user); err != nil {
-		return uuid.Nil, "", "", time.Time{}, err
 	}
 
 	expiresAt := time.Time{}
@@ -416,7 +420,7 @@ func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUI
 		expiresAt = claims.ExpiresAt.Time
 	}
 
-	return userID, user.Username, user.Role, expiresAt, nil
+	return userID, claims.Username, claims.Role, expiresAt, nil
 }
 
 func (s *UserService) RefreshToken(ctx context.Context, refreshToken string) (string, string, time.Time, error) {
@@ -442,35 +446,51 @@ func (s *UserService) RefreshToken(ctx context.Context, refreshToken string) (st
 		return "", "", time.Time{}, errutil.ErrUnauthenticated
 	}
 
+	// Check if user is verified (unverified cannot refresh)
+	if !user.Verified {
+		return "", "", time.Time{}, errutil.NewPermissionDeniedError(ctx, "account not verified", nil)
+	}
+
 	// Check if user is banned
 	if err := s.checkUserBanned(ctx, user); err != nil {
 		return "", "", time.Time{}, err
 	}
 
 	// Generate new tokens (include current role for RBAC)
-	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(userID, user.Role)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(userID, user.Username, user.Role)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
 
-	newRefreshToken, _, err := s.jwtManager.GenerateRefreshToken(userID, user.Role)
+	newRefreshToken, newRefreshExpires, err := s.jwtManager.GenerateRefreshToken(userID, user.Role)
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
 
-	// Update session
+	// Invalidate old access token in Redis before updating
+	_ = s.sessionCache.DeleteByAccessToken(ctx, session.Token)
+
+	// Update session with new tokens and expiry
 	session.Token = accessToken
 	session.RefreshToken = newRefreshToken
+	session.ExpiresAt = newRefreshExpires
 	session.UpdatedAt = time.Now()
 
 	if err := s.sessionRepo.Update(ctx, session); err != nil {
 		return "", "", time.Time{}, err
+	}
+	if err := s.sessionCache.SetAccessToken(ctx, accessToken, s.config.Auth.AccessTokenExpiry); err != nil {
+		// Best-effort
 	}
 
 	return accessToken, newRefreshToken, accessExpires, nil
 }
 
 func (s *UserService) Logout(ctx context.Context, refreshToken string) error {
+	session, err := s.sessionRepo.GetByRefreshToken(ctx, refreshToken)
+	if err == nil {
+		_ = s.sessionCache.DeleteByAccessToken(ctx, session.Token)
+	}
 	return s.sessionRepo.DeleteByRefreshToken(ctx, refreshToken)
 }
 
@@ -529,13 +549,29 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 }
 
 func (s *UserService) VerifyOTP(ctx context.Context, userID uuid.UUID, code, otpType string) (bool, error) {
-	otpModel, err := s.otpRepo.GetByCode(ctx, userID, code, otpType)
+	// Get latest OTP for user/type FIRST (without checking code) to track all attempts
+	otpModel, err := s.otpRepo.GetLatestByUserAndType(ctx, userID, otpType)
 	if err != nil {
 		return false, err
 	}
 
 	if otpModel.VerifiedAt != nil {
 		return false, errutil.ErrInvalidArgument
+	}
+
+	// Check attempts (max 5) to prevent brute-force
+	if otpModel.Attempts >= 5 {
+		return false, errutil.NewInvalidArgumentError(ctx, "too many attempts, please request a new OTP", nil)
+	}
+
+	// Increment attempts BEFORE checking code to track all attempts including wrong ones
+	if err := s.otpRepo.IncrementAttempts(ctx, otpModel.ID); err != nil {
+		return false, err
+	}
+
+	// Now verify the code matches
+	if otpModel.Code != code {
+		return false, errutil.ErrUnauthenticated
 	}
 
 	if err := s.otpRepo.Verify(ctx, otpModel.ID); err != nil {
@@ -711,8 +747,8 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, deviceID, deviceName string) (*models.User, string, string, time.Time, bool, error) {
 	phone = strings.TrimSpace(phone)
 
-	// Get OTP
-	otpModel, err := s.phoneOTPRepo.GetByPhoneAndCode(ctx, phone, code)
+	// Get latest OTP for phone FIRST (without checking code) to track all attempts
+	otpModel, err := s.phoneOTPRepo.GetLatestByPhone(ctx, phone)
 	if err != nil {
 		return nil, "", "", time.Time{}, false, errutil.ErrUnauthenticated
 	}
@@ -724,15 +760,20 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 
 	// Check attempts (max 5)
 	if otpModel.Attempts >= 5 {
-		return nil, "", "", time.Time{}, false, errutil.NewInvalidArgumentError(ctx, "too many attempts", nil)
+		return nil, "", "", time.Time{}, false, errutil.NewInvalidArgumentError(ctx, "too many attempts, please request a new OTP", nil)
 	}
 
-	// Increment attempts
+	// Increment attempts BEFORE checking code to track all attempts including wrong ones
 	if err := s.phoneOTPRepo.IncrementAttempts(ctx, otpModel.ID); err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
 
-	// Verify OTP
+	// Now verify the code matches
+	if otpModel.Code != code {
+		return nil, "", "", time.Time{}, false, errutil.ErrUnauthenticated
+	}
+
+	// Mark as verified
 	if err := s.phoneOTPRepo.Verify(ctx, otpModel.ID); err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
@@ -765,7 +806,10 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 	} else if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	} else {
-		// Existing user - check if banned
+		// Existing user - must be verified to log in via phone
+		if !user.Verified {
+			return nil, "", "", time.Time{}, false, errutil.NewPermissionDeniedError(ctx, "account not verified", nil)
+		}
 		if err := s.checkUserBanned(ctx, user); err != nil {
 			return nil, "", "", time.Time{}, false, err
 		}
@@ -773,7 +817,7 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 	// Phone is already set after verification, no need to update
 
 	// Generate tokens
-	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Role)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Username, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
@@ -805,6 +849,9 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 
 	if err := s.sessionRepo.Create(ctx, session); err != nil {
 		return nil, "", "", time.Time{}, false, err
+	}
+	if err := s.sessionCache.SetAccessToken(ctx, accessToken, s.config.Auth.AccessTokenExpiry); err != nil {
+		// Best-effort
 	}
 
 	return user, accessToken, refreshToken, accessExpires, isNewUser, nil
@@ -868,8 +915,9 @@ func (s *UserService) GoogleAuth(ctx context.Context, idToken, deviceID, deviceN
 				if err := s.checkUserBanned(ctx, existingUser); err != nil {
 					return nil, "", "", time.Time{}, false, err
 				}
-				// Link Google account to existing user
+				// Link Google account to existing user; Google attests email
 				existingUser.GoogleID = &claims.Sub
+				existingUser.Verified = true
 				if existingUser.AuthProvider == "local" {
 					// Keep local as primary, but add Google
 				} else {
@@ -922,14 +970,18 @@ func (s *UserService) GoogleAuth(ctx context.Context, idToken, deviceID, deviceN
 	} else if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	} else {
-		// User found by Google ID - check if banned
+		// User found by Google ID - ensure verified (Google attests identity), then check banned
+		user.Verified = true
+		if err := s.userRepo.Update(ctx, user); err != nil {
+			return nil, "", "", time.Time{}, false, err
+		}
 		if err := s.checkUserBanned(ctx, user); err != nil {
 			return nil, "", "", time.Time{}, false, err
 		}
 	}
 
 	// Generate tokens
-	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Role)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Username, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
@@ -962,6 +1014,9 @@ func (s *UserService) GoogleAuth(ctx context.Context, idToken, deviceID, deviceN
 	if err := s.sessionRepo.Create(ctx, session); err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
+	if err := s.sessionCache.SetAccessToken(ctx, accessToken, s.config.Auth.AccessTokenExpiry); err != nil {
+		// Best-effort
+	}
 
 	return user, accessToken, refreshToken, accessExpires, isNewUser, nil
 }
@@ -989,9 +1044,9 @@ func (s *UserService) GoogleAuthCallback(ctx context.Context, code, redirectURI,
 		if claims.Email != "" {
 			existingUser, err := s.userRepo.GetByEmail(ctx, claims.Email)
 			if err == nil {
-				// User exists with this email but no Google ID linked - link it
+				// User exists with this email but no Google ID linked - link it; Google attests email
 				existingUser.GoogleID = &claims.Sub
-				// Email from Google is considered verified; no separate flag needed
+				existingUser.Verified = true
 				if err := s.userRepo.Update(ctx, existingUser); err != nil {
 					return nil, "", "", time.Time{}, false, err
 				}
@@ -1038,10 +1093,16 @@ func (s *UserService) GoogleAuthCallback(ctx context.Context, code, redirectURI,
 		}
 	} else if err != nil {
 		return nil, "", "", time.Time{}, false, err
+	} else {
+		// User found by Google ID - ensure verified (Google attests identity)
+		user.Verified = true
+		if err := s.userRepo.Update(ctx, user); err != nil {
+			return nil, "", "", time.Time{}, false, err
+		}
 	}
 
 	// Generate tokens
-	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Role)
+	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Username, user.Role)
 	if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	}
@@ -1073,6 +1134,9 @@ func (s *UserService) GoogleAuthCallback(ctx context.Context, code, redirectURI,
 
 	if err := s.sessionRepo.Create(ctx, session); err != nil {
 		return nil, "", "", time.Time{}, false, err
+	}
+	if err := s.sessionCache.SetAccessToken(ctx, accessToken, s.config.Auth.AccessTokenExpiry); err != nil {
+		// Best-effort
 	}
 
 	return user, accessToken, refreshToken, accessExpires, isNewUser, nil
@@ -1131,6 +1195,25 @@ func (s *UserService) UpdateUsername(ctx context.Context, userID uuid.UUID, newU
 
 // Session Management
 
+// invalidateSessionsForUser removes all sessions for a user from DB and Redis (optionally excluding one session).
+func (s *UserService) invalidateSessionsForUser(ctx context.Context, userID uuid.UUID, excludeSessionID *uuid.UUID) (int64, error) {
+	sessions, err := s.sessionRepo.GetByUserID(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	var tokens []string
+	for _, sess := range sessions {
+		if excludeSessionID != nil && sess.ID == *excludeSessionID {
+			continue
+		}
+		tokens = append(tokens, sess.Token)
+	}
+	if len(tokens) > 0 {
+		_ = s.sessionCache.DeleteByAccessTokens(ctx, tokens)
+	}
+	return s.sessionRepo.DeleteAllByUserID(ctx, userID, excludeSessionID)
+}
+
 // GetActiveSessions returns all active sessions for a user
 func (s *UserService) GetActiveSessions(ctx context.Context, userID uuid.UUID) ([]*models.Session, error) {
 	return s.sessionRepo.GetByUserID(ctx, userID)
@@ -1143,10 +1226,11 @@ func (s *UserService) RevokeSession(ctx context.Context, userID, sessionID uuid.
 		return err
 	}
 
-	// Verify session belongs to user
+	var accessToken string
 	found := false
 	for _, sess := range sessions {
 		if sess.ID == sessionID {
+			accessToken = sess.Token
 			found = true
 			break
 		}
@@ -1155,6 +1239,7 @@ func (s *UserService) RevokeSession(ctx context.Context, userID, sessionID uuid.
 		return errutil.ErrNotFound
 	}
 
+	_ = s.sessionCache.DeleteByAccessToken(ctx, accessToken)
 	return s.sessionRepo.Delete(ctx, sessionID)
 }
 
@@ -1316,8 +1401,8 @@ func (s *UserService) ConfirmSetEmail(ctx context.Context, userID uuid.UUID, ema
 	email = strings.ToLower(strings.TrimSpace(email))
 	otpType := "set_email"
 
-	// Get OTP
-	otpModel, err := s.otpRepo.GetByCode(ctx, userID, code, otpType)
+	// Get latest OTP FIRST (without checking code) to track all attempts
+	otpModel, err := s.otpRepo.GetLatestByUserAndType(ctx, userID, otpType)
 	if err != nil {
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
 	}
@@ -1327,14 +1412,19 @@ func (s *UserService) ConfirmSetEmail(ctx context.Context, userID uuid.UUID, ema
 		return nil, errutil.NewInvalidArgumentError(ctx, "OTP already used", nil)
 	}
 
-	// Check attempts (max 5)
+	// Check attempts (max 5) to prevent brute-force
 	if otpModel.Attempts >= 5 {
 		return nil, errutil.NewInvalidArgumentError(ctx, "too many attempts, please request a new OTP", nil)
 	}
 
-	// Increment attempts
+	// Increment attempts BEFORE checking code to track all attempts including wrong ones
 	if err := s.otpRepo.IncrementAttempts(ctx, otpModel.ID); err != nil {
 		return nil, err
+	}
+
+	// Now verify the code matches
+	if otpModel.Code != code {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
 	}
 
 	// Verify the email matches what was requested (from metadata)
@@ -1502,8 +1592,8 @@ func (s *UserService) ConfirmSetPhone(ctx context.Context, userID uuid.UUID, pho
 	phone = strings.TrimSpace(phone)
 	otpType := "set_phone"
 
-	// Get OTP
-	otpModel, err := s.otpRepo.GetByCode(ctx, userID, code, otpType)
+	// Get latest OTP FIRST (without checking code) to track all attempts
+	otpModel, err := s.otpRepo.GetLatestByUserAndType(ctx, userID, otpType)
 	if err != nil {
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
 	}
@@ -1513,14 +1603,19 @@ func (s *UserService) ConfirmSetPhone(ctx context.Context, userID uuid.UUID, pho
 		return nil, errutil.NewInvalidArgumentError(ctx, "OTP already used", nil)
 	}
 
-	// Check attempts (max 5)
+	// Check attempts (max 5) to prevent brute-force
 	if otpModel.Attempts >= 5 {
 		return nil, errutil.NewInvalidArgumentError(ctx, "too many attempts, please request a new OTP", nil)
 	}
 
-	// Increment attempts
+	// Increment attempts BEFORE checking code to track all attempts including wrong ones
 	if err := s.otpRepo.IncrementAttempts(ctx, otpModel.ID); err != nil {
 		return nil, err
+	}
+
+	// Now verify the code matches
+	if otpModel.Code != code {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
 	}
 
 	// Verify the phone matches what was requested (from metadata)
@@ -1681,8 +1776,8 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 func (s *UserService) ConfirmPasswordChange(ctx context.Context, userID uuid.UUID, code, newPassword string) (*models.User, error) {
 	otpType := "password_change"
 
-	// Get OTP
-	otpModel, err := s.otpRepo.GetByCode(ctx, userID, code, otpType)
+	// Get latest OTP FIRST (without checking code) to track all attempts
+	otpModel, err := s.otpRepo.GetLatestByUserAndType(ctx, userID, otpType)
 	if err != nil {
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
 	}
@@ -1692,14 +1787,19 @@ func (s *UserService) ConfirmPasswordChange(ctx context.Context, userID uuid.UUI
 		return nil, errutil.NewInvalidArgumentError(ctx, "OTP already used", nil)
 	}
 
-	// Check attempts (max 5)
+	// Check attempts (max 5) to prevent brute-force
 	if otpModel.Attempts >= 5 {
 		return nil, errutil.NewInvalidArgumentError(ctx, "too many attempts, please request a new OTP", nil)
 	}
 
-	// Increment attempts
+	// Increment attempts BEFORE checking code to track all attempts including wrong ones
 	if err := s.otpRepo.IncrementAttempts(ctx, otpModel.ID); err != nil {
 		return nil, err
+	}
+
+	// Now verify the code matches
+	if otpModel.Code != code {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
 	}
 
 	// Mark OTP as verified
@@ -1880,8 +1980,8 @@ func (s *UserService) ConfirmForgotPassword(ctx context.Context, identifier, cod
 		return errutil.ErrInvalidArgument
 	}
 
-	// Verify OTP
-	otpRecord, err := s.otpRepo.GetByCode(ctx, user.ID, code, "password_reset")
+	// Get latest OTP FIRST (without checking code) to track all attempts
+	otpRecord, err := s.otpRepo.GetLatestByUserAndType(ctx, user.ID, "password_reset")
 	if err != nil {
 		return errutil.ErrInvalidArgument
 	}
@@ -1892,6 +1992,21 @@ func (s *UserService) ConfirmForgotPassword(ctx context.Context, identifier, cod
 
 	if time.Now().After(otpRecord.ExpiresAt) {
 		return errutil.ErrInvalidArgument
+	}
+
+	// Check attempts (max 5) to prevent brute-force
+	if otpRecord.Attempts >= 5 {
+		return errutil.NewInvalidArgumentError(ctx, "too many attempts, please request a new OTP", nil)
+	}
+
+	// Increment attempts BEFORE checking code to track all attempts including wrong ones
+	if err := s.otpRepo.IncrementAttempts(ctx, otpRecord.ID); err != nil {
+		return err
+	}
+
+	// Now verify the code matches
+	if otpRecord.Code != code {
+		return errutil.ErrUnauthenticated
 	}
 
 	// Validate new password
@@ -1914,7 +2029,7 @@ func (s *UserService) ConfirmForgotPassword(ctx context.Context, identifier, cod
 	s.otpRepo.Verify(ctx, otpRecord.ID)
 
 	// Optionally revoke all sessions for security
-	s.sessionRepo.DeleteAllByUserID(ctx, user.ID, nil)
+	_, _ = s.invalidateSessionsForUser(ctx, user.ID, nil)
 
 	return nil
 }
@@ -2093,7 +2208,7 @@ func (s *UserService) RevokeAllSessions(ctx context.Context, userID uuid.UUID, e
 	if excludeCurrent && currentSessionID != nil {
 		excludeID = currentSessionID
 	}
-	return s.sessionRepo.DeleteAllByUserID(ctx, userID, excludeID)
+	return s.invalidateSessionsForUser(ctx, userID, excludeID)
 }
 
 // Block/Unblock Users
@@ -2174,8 +2289,8 @@ func (s *UserService) BanUser(ctx context.Context, targetUserID, bannedBy uuid.U
 		return nil, err
 	}
 
-	// Revoke all sessions
-	s.sessionRepo.DeleteAllByUserID(ctx, targetUserID, nil)
+	// Revoke all sessions (DB + Redis)
+	_, _ = s.invalidateSessionsForUser(ctx, targetUserID, nil)
 
 	return s.userRepo.GetByID(ctx, targetUserID)
 }
@@ -2292,8 +2407,8 @@ func (s *UserService) ConfirmAccountDeletion(ctx context.Context, userID uuid.UU
 		return time.Time{}, err
 	}
 
-	// Try to get OTP by code
-	otpRecord, err := s.otpRepo.GetByCode(ctx, userID, code, "account_deletion")
+	// Get latest OTP FIRST (without checking code) to track all attempts
+	otpRecord, err := s.otpRepo.GetLatestByUserAndType(ctx, userID, "account_deletion")
 	if err != nil {
 		return time.Time{}, errutil.ErrInvalidArgument
 	}
@@ -2302,8 +2417,25 @@ func (s *UserService) ConfirmAccountDeletion(ctx context.Context, userID uuid.UU
 		return time.Time{}, errutil.ErrInvalidArgument
 	}
 
+	// Check attempts (max 5) to prevent brute-force
+	if otpRecord.Attempts >= 5 {
+		return time.Time{}, errutil.NewInvalidArgumentError(ctx, "too many attempts, please request a new OTP", nil)
+	}
+
+	// Increment attempts BEFORE checking code to track all attempts including wrong ones
+	if err := s.otpRepo.IncrementAttempts(ctx, otpRecord.ID); err != nil {
+		return time.Time{}, err
+	}
+
+	// Now verify the code matches
+	if otpRecord.Code != code {
+		return time.Time{}, errutil.ErrUnauthenticated
+	}
+
 	// Mark OTP as verified
-	s.otpRepo.Verify(ctx, otpRecord.ID)
+	if err := s.otpRepo.Verify(ctx, otpRecord.ID); err != nil {
+		return time.Time{}, err
+	}
 
 	// Schedule deletion (e.g., 30 days grace period)
 	deletionTime := time.Now().Add(30 * 24 * time.Hour)
@@ -2311,8 +2443,8 @@ func (s *UserService) ConfirmAccountDeletion(ctx context.Context, userID uuid.UU
 		return time.Time{}, err
 	}
 
-	// Revoke all sessions
-	s.sessionRepo.DeleteAllByUserID(ctx, userID, nil)
+	// Revoke all sessions (DB + Redis)
+	_, _ = s.invalidateSessionsForUser(ctx, userID, nil)
 
 	return deletionTime, nil
 }

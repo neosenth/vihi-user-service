@@ -57,14 +57,15 @@ func (r *userRepository) Create(ctx context.Context, user *models.User) error {
 	query := `
 		INSERT INTO users (id, username, email, phone, password_hash, role,
 		                   avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
-		                   auth_provider, google_id, last_username_change, username_change_count)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		                   auth_provider, google_id, last_username_change, username_change_count, verified)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 	`
 	_, err := r.db.ExecContext(ctx, query,
 		user.ID, user.Username, user.Email, user.Phone, user.PasswordHash, user.Role,
 		user.AvatarURL, user.Bio,
 		user.FirstName, user.LastName, user.Gender, user.DateOfBirth, user.Country,
 		user.AuthProvider, user.GoogleID, user.LastUsernameChange, user.UsernameChangeCount,
+		user.Verified,
 	)
 	return err
 }
@@ -300,7 +301,7 @@ func (r *userRepository) Update(ctx context.Context, user *models.User) error {
 		SET username = $2, email = $3, phone = $4, avatar_url = $5, bio = $6,
 		    first_name = $7, last_name = $8, gender = $9, date_of_birth = $10, country = $11,
 		    auth_provider = $12, google_id = $13,
-		    last_username_change = $14, username_change_count = $15, updated_at = CURRENT_TIMESTAMP
+		    last_username_change = $14, username_change_count = $15, verified = $16, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1
 	`
 	_, err := r.db.ExecContext(ctx, query,
@@ -308,6 +309,7 @@ func (r *userRepository) Update(ctx context.Context, user *models.User) error {
 		user.FirstName, user.LastName, user.Gender, user.DateOfBirth, user.Country,
 		user.AuthProvider, user.GoogleID,
 		user.LastUsernameChange, user.UsernameChangeCount,
+		user.Verified,
 	)
 	return err
 }
