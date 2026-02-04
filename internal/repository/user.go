@@ -150,7 +150,7 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.
 		       verified, follower_count, following_count,
 		       created_at, updated_at
 		FROM users
-		WHERE email = $1
+		WHERE LOWER(email) = LOWER($1)
 	`
 	user := &models.User{}
 	var emailVal, phone, passwordHash, avatarURL, bio, googleID sql.NullString
@@ -473,7 +473,7 @@ func (r *userRepository) Search(ctx context.Context, searchQuery string, limit, 
 }
 
 func (r *userRepository) ExistsEmail(ctx context.Context, email string) (bool, error) {
-	query := `SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)`
+	query := `SELECT EXISTS(SELECT 1 FROM users WHERE LOWER(email) = LOWER($1))`
 	var exists bool
 	err := r.db.QueryRowContext(ctx, query, email).Scan(&exists)
 	return exists, err
