@@ -23,6 +23,17 @@ import (
 	"github.com/google/uuid"
 )
 
+// getPasswordValidationConfig returns password validation config from service config
+func (s *UserService) getPasswordValidationConfig() *password.ValidationConfig {
+	return &password.ValidationConfig{
+		MinLength:        s.config.Password.MinLength,
+		RequireUppercase: s.config.Password.RequireUppercase,
+		RequireLowercase: s.config.Password.RequireLowercase,
+		RequireNumber:    s.config.Password.RequireNumber,
+		RequireSpecial:   s.config.Password.RequireSpecial,
+	}
+}
+
 type UserService struct {
 	userRepo       repository.UserRepository
 	sessionRepo    repository.SessionRepository
@@ -73,6 +84,11 @@ func NewUserService(
 // User CRUD operations
 
 func (s *UserService) Register(ctx context.Context, username, email, pwd, phone string) (*models.User, error) {
+	// Validate password strength
+	if err := password.Validate(pwd, s.getPasswordValidationConfig()); err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, err.Error(), map[string]string{"password": err.Error()})
+	}
+
 	// Check if user exists
 	_, err := s.userRepo.GetByEmail(ctx, email)
 	if err == nil {
@@ -569,8 +585,8 @@ func (s *UserService) VerifyOTP(ctx context.Context, userID uuid.UUID, code, otp
 		return false, err
 	}
 
-	// Now verify the code matches
-	if otpModel.Code != code {
+	// SECURITY: Use constant-time comparison to prevent timing attacks
+	if !auth.ConstantTimeCompare(otpModel.Code, code) {
 		return false, errutil.ErrUnauthenticated
 	}
 
@@ -768,8 +784,8 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 		return nil, "", "", time.Time{}, false, err
 	}
 
-	// Now verify the code matches
-	if otpModel.Code != code {
+	// SECURITY: Use constant-time comparison to prevent timing attacks
+	if !auth.ConstantTimeCompare(otpModel.Code, code) {
 		return nil, "", "", time.Time{}, false, errutil.ErrUnauthenticated
 	}
 
@@ -1422,8 +1438,8 @@ func (s *UserService) ConfirmSetEmail(ctx context.Context, userID uuid.UUID, ema
 		return nil, err
 	}
 
-	// Now verify the code matches
-	if otpModel.Code != code {
+	// SECURITY: Use constant-time comparison to prevent timing attacks
+	if !auth.ConstantTimeCompare(otpModel.Code, code) {
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
 	}
 
@@ -1613,8 +1629,8 @@ func (s *UserService) ConfirmSetPhone(ctx context.Context, userID uuid.UUID, pho
 		return nil, err
 	}
 
-	// Now verify the code matches
-	if otpModel.Code != code {
+	// SECURITY: Use constant-time comparison to prevent timing attacks
+	if !auth.ConstantTimeCompare(otpModel.Code, code) {
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
 	}
 
@@ -1774,6 +1790,11 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 
 // ConfirmPasswordChange verifies the OTP and updates the password
 func (s *UserService) ConfirmPasswordChange(ctx context.Context, userID uuid.UUID, code, newPassword string) (*models.User, error) {
+	// Validate new password strength first
+	if err := password.Validate(newPassword, s.getPasswordValidationConfig()); err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, err.Error(), map[string]string{"password": err.Error()})
+	}
+
 	otpType := "password_change"
 
 	// Get latest OTP FIRST (without checking code) to track all attempts
@@ -1797,8 +1818,8 @@ func (s *UserService) ConfirmPasswordChange(ctx context.Context, userID uuid.UUI
 		return nil, err
 	}
 
-	// Now verify the code matches
-	if otpModel.Code != code {
+	// SECURITY: Use constant-time comparison to prevent timing attacks
+	if !auth.ConstantTimeCompare(otpModel.Code, code) {
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid or expired OTP", nil)
 	}
 
@@ -2004,14 +2025,14 @@ func (s *UserService) ConfirmForgotPassword(ctx context.Context, identifier, cod
 		return err
 	}
 
-	// Now verify the code matches
-	if otpRecord.Code != code {
+	// SECURITY: Use constant-time comparison to prevent timing attacks
+	if !auth.ConstantTimeCompare(otpRecord.Code, code) {
 		return errutil.ErrUnauthenticated
 	}
 
-	// Validate new password
-	if len(newPassword) < 8 {
-		return errutil.ErrInvalidArgument
+	// Validate new password strength
+	if err := password.Validate(newPassword, s.getPasswordValidationConfig()); err != nil {
+		return errutil.NewInvalidArgumentError(ctx, err.Error(), map[string]string{"password": err.Error()})
 	}
 
 	// Hash new password
@@ -2089,6 +2110,7 @@ func (s *UserService) SearchUsers(ctx context.Context, query string, limit, offs
 // SearchUsersWithBlockFilter searches for users and filters out blocked users
 // If requesterID is nil (anonymous/public request), no block filtering is performed
 // Uses improved search method with full-text search for better performance
+// OPTIMIZED: Uses batch block checking instead of N+1 queries
 func (s *UserService) SearchUsersWithBlockFilter(ctx context.Context, query string, requesterID *uuid.UUID, limit, offset int) ([]*models.User, int64, error) {
 	if len(query) < 2 {
 		return nil, 0, errutil.ErrInvalidArgument
@@ -2109,20 +2131,32 @@ func (s *UserService) SearchUsersWithBlockFilter(ctx context.Context, query stri
 		return users, total, nil
 	}
 
-	// Filter out blocked users
+	// Collect user IDs for batch block check (excluding self)
+	var targetIDs []uuid.UUID
+	for _, user := range users {
+		if user.ID != *requesterID {
+			targetIDs = append(targetIDs, user.ID)
+		}
+	}
+
+	// OPTIMIZED: Single batch query instead of N queries
+	blockedMap, err := s.blockRepo.GetBlockedUserIDs(ctx, *requesterID, targetIDs)
+	if err != nil {
+		// If batch check fails, return unfiltered results rather than failing entirely
+		return users, total, nil
+	}
+
+	// Filter out blocked users using the map
 	filtered := make([]*models.User, 0, len(users))
 	for _, user := range users {
-		// Skip self
+		// Always include self
 		if user.ID == *requesterID {
 			filtered = append(filtered, user)
 			continue
 		}
 
-		blocked, err := s.blockRepo.IsBlockedEither(ctx, *requesterID, user.ID)
-		if err != nil {
-			continue // Skip on error, don't fail entire search
-		}
-		if !blocked {
+		// Skip if blocked
+		if !blockedMap[user.ID] {
 			filtered = append(filtered, user)
 		}
 	}
@@ -2427,8 +2461,8 @@ func (s *UserService) ConfirmAccountDeletion(ctx context.Context, userID uuid.UU
 		return time.Time{}, err
 	}
 
-	// Now verify the code matches
-	if otpRecord.Code != code {
+	// SECURITY: Use constant-time comparison to prevent timing attacks
+	if !auth.ConstantTimeCompare(otpRecord.Code, code) {
 		return time.Time{}, errutil.ErrUnauthenticated
 	}
 

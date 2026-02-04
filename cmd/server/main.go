@@ -233,15 +233,16 @@ func main() {
 		w.Write([]byte("OK"))
 	})
 
-	// CORS Setup
+	// CORS Setup - Use configured origins instead of wildcard
 	corsHandler := cors.New(cors.Options{
-		AllowedOrigins:   []string{"*"},
+		AllowedOrigins:   cfg.CORS.AllowedOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", "Connect-Protocol-Version"},
 		ExposedHeaders:   []string{"Link"},
-		AllowCredentials: true,
+		AllowCredentials: cfg.CORS.AllowCredentials,
 		MaxAge:           300, // Maximum value not ignored by any of major browsers
 	})
+	log.Printf("CORS configured with origins: %v", cfg.CORS.AllowedOrigins)
 
 	// Use h2c so we can serve HTTP/2 without TLS (for development/internal communication)
 	serverPort := cfg.Server.Port
@@ -256,6 +257,24 @@ func main() {
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	}
+
+	// Start background cleanup goroutine for expired sessions and OTPs
+	cleanupTicker := time.NewTicker(1 * time.Hour)
+	go func() {
+		for range cleanupTicker.C {
+			ctx := context.Background()
+			if err := sessionRepo.DeleteExpired(ctx); err != nil {
+				log.Printf("Failed to cleanup expired sessions: %v", err)
+			}
+			if err := otpRepo.DeleteExpired(ctx); err != nil {
+				log.Printf("Failed to cleanup expired OTPs: %v", err)
+			}
+			if err := phoneOTPRepo.DeleteExpired(ctx); err != nil {
+				log.Printf("Failed to cleanup expired phone OTPs: %v", err)
+			}
+			log.Println("Completed periodic cleanup of expired sessions and OTPs")
+		}
+	}()
 
 	// Graceful Shutdown
 	go func() {
@@ -276,6 +295,9 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Fatalf("Server forced to shutdown: %v", err)
 	}
+
+	// Stop cleanup ticker
+	cleanupTicker.Stop()
 
 	log.Println("Server exiting")
 }

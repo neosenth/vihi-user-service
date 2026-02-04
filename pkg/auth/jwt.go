@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/subtle"
 	"errors"
 	"time"
 
@@ -35,14 +36,18 @@ func NewJWTManager(secretKey string, accessExpiry, refreshExpiry time.Duration) 
 }
 
 func (m *JWTManager) GenerateAccessToken(userID uuid.UUID, username, role string) (string, time.Time, error) {
-	expiresAt := time.Now().Add(m.accessExpiry)
+	now := time.Now()
+	expiresAt := now.Add(m.accessExpiry)
 	claims := &JWTClaims{
 		UserID:   userID.String(),
 		Username: username,
 		Role:     role,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        uuid.New().String(), // Unique token identifier for revocation
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
+			Issuer:    "vihi-user-service",
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -51,18 +56,28 @@ func (m *JWTManager) GenerateAccessToken(userID uuid.UUID, username, role string
 }
 
 func (m *JWTManager) GenerateRefreshToken(userID uuid.UUID, role string) (string, time.Time, error) {
-	expiresAt := time.Now().Add(m.refreshExpiry)
+	now := time.Now()
+	expiresAt := now.Add(m.refreshExpiry)
 	claims := &JWTClaims{
 		UserID: userID.String(),
 		Role:   role,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        uuid.New().String(), // Unique token identifier for revocation
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
+			Issuer:    "vihi-user-service",
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	tokenString, err := token.SignedString(m.secretKey)
 	return tokenString, expiresAt, err
+}
+
+// ConstantTimeCompare performs a constant-time comparison of two strings
+// to prevent timing attacks
+func ConstantTimeCompare(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 func (m *JWTManager) ValidateToken(tokenString string) (*JWTClaims, error) {

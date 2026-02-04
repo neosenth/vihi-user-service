@@ -788,10 +788,7 @@ func (h *UserHandler) ConfirmPasswordChange(ctx context.Context, req *connect.Re
 		return nil, errutil.NewInvalidArgumentError(ctx, "new password is required", map[string]string{"newPassword": "cannot be empty"})
 	}
 
-	if len(req.Msg.NewPassword) < 8 {
-		return nil, errutil.NewInvalidArgumentError(ctx, "password must be at least 8 characters", map[string]string{"newPassword": "too short"})
-	}
-
+	// Password strength validation is handled by the service layer
 	user, err := h.service.ConfirmPasswordChange(ctx, userID, req.Msg.Code, req.Msg.NewPassword)
 	if err != nil {
 		return nil, err

@@ -62,6 +62,19 @@ type AuthConfig struct {
 	GoogleClientSecret string
 }
 
+type PasswordConfig struct {
+	MinLength        int
+	RequireUppercase bool
+	RequireLowercase bool
+	RequireNumber    bool
+	RequireSpecial   bool
+}
+
+type CORSConfig struct {
+	AllowedOrigins   []string
+	AllowCredentials bool
+}
+
 type OTPConfig struct {
 	Expiry        time.Duration
 	Cooldown      time.Duration
@@ -105,12 +118,23 @@ type Config struct {
 	Kafka    KafkaConfig
 	Storage  StorageConfig
 	Service  ServiceConfig
+	Password PasswordConfig
+	CORS     CORSConfig
 }
 
 func Load() *Config {
 	// Load .env file if it exists
 	if err := godotenv.Load(); err != nil {
 		log.Println("No .env file found, relying on environment variables")
+	}
+
+	// SECURITY: JWT_SECRET is required - fail fast if not set
+	jwtSecret := getEnv("JWT_SECRET", "")
+	if jwtSecret == "" {
+		log.Fatal("FATAL: JWT_SECRET environment variable is required but not set")
+	}
+	if len(jwtSecret) < 32 {
+		log.Fatal("FATAL: JWT_SECRET must be at least 32 characters long")
 	}
 
 	// Construct DATABASE_URL from separate environment variables if not provided directly
@@ -121,7 +145,10 @@ func Load() *Config {
 		dbPort := getEnv("DB_PORT", "5432")
 		dbName := getEnv("DB_NAME", "vihi_db")
 		dbUser := getEnv("DB_USER", "vihi")
-		dbPassword := getEnv("DB_PASSWORD", "vihi123")
+		dbPassword := getEnv("DB_PASSWORD", "")
+		if dbPassword == "" {
+			log.Println("Warning: DB_PASSWORD not set")
+		}
 		dbSSLMode := getEnv("DB_SSLMODE", "disable")
 		databaseURL = fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s",
 			dbUser, dbPassword, dbHost, dbPort, dbName, dbSSLMode)
@@ -138,6 +165,13 @@ func Load() *Config {
 		for i, addr := range sentinelAddrs {
 			sentinelAddrs[i] = strings.TrimSpace(addr)
 		}
+	}
+
+	// CORS configuration
+	corsOrigins := getEnvSlice("CORS_ALLOWED_ORIGINS", []string{})
+	if len(corsOrigins) == 0 {
+		log.Println("Warning: CORS_ALLOWED_ORIGINS not set, defaulting to localhost only")
+		corsOrigins = []string{"http://localhost:3000", "http://localhost:8080"}
 	}
 
 	cfg := &Config{
@@ -163,7 +197,7 @@ func Load() *Config {
 			KeyPrefix:        getEnv("REDIS_KEY_PREFIX", "user-service"),
 		},
 		Auth: AuthConfig{
-			JWTSecret:          getEnv("JWT_SECRET", "your-secret-key-change-in-production"),
+			JWTSecret:          jwtSecret,
 			AccessTokenExpiry:  getEnvAsDuration("ACCESS_TOKEN_EXPIRY", 15*time.Minute),
 			RefreshTokenExpiry: getEnvAsDuration("REFRESH_TOKEN_EXPIRY", 7*24*time.Hour),
 			GoogleClientID:     getEnv("GOOGLE_CLIENT_ID", ""),
@@ -212,6 +246,17 @@ func Load() *Config {
 			AdminEndpoints:     make(map[string][]string),
 			InternalEndpoints:  make(map[string]bool),
 			ServiceName:        getEnv("SERVICE_NAME", "user-service"),
+		},
+		Password: PasswordConfig{
+			MinLength:        getEnvAsInt("PASSWORD_MIN_LENGTH", 12),
+			RequireUppercase: getEnvAsBool("PASSWORD_REQUIRE_UPPERCASE", true),
+			RequireLowercase: getEnvAsBool("PASSWORD_REQUIRE_LOWERCASE", true),
+			RequireNumber:    getEnvAsBool("PASSWORD_REQUIRE_NUMBER", true),
+			RequireSpecial:   getEnvAsBool("PASSWORD_REQUIRE_SPECIAL", true),
+		},
+		CORS: CORSConfig{
+			AllowedOrigins:   corsOrigins,
+			AllowCredentials: getEnvAsBool("CORS_ALLOW_CREDENTIALS", true),
 		},
 	}
 

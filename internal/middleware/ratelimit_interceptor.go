@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 
 	"vihi-user-service/internal/config"
 	"vihi-user-service/pkg/ratelimit"
@@ -11,7 +12,22 @@ import (
 	"connectrpc.com/connect"
 )
 
+// sensitiveEndpoints are endpoints that should fail-closed when rate limiting fails
+// These are security-sensitive endpoints where brute-force protection is critical
+var sensitiveEndpoints = map[string]bool{
+	"/user.v1.UserService/Authenticate":        true,
+	"/user.v1.UserService/SendOTP":             true,
+	"/user.v1.UserService/VerifyOTP":           true,
+	"/user.v1.UserService/Register":            true,
+	"/user.v1.UserService/VerifyRegisterOTP":   true,
+	"/user.v1.UserService/SendPhoneLoginOTP":   true,
+	"/user.v1.UserService/VerifyPhoneLoginOTP": true,
+	"/user.v1.UserService/InitiateForgotPassword": true,
+	"/user.v1.UserService/ConfirmForgotPassword":  true,
+}
+
 // NewRateLimitInterceptor creates a Connect interceptor for functional rate limiting
+// For sensitive endpoints (authentication, OTP), it fails closed when Redis is unavailable
 func NewRateLimitInterceptor(limiter *ratelimit.Limiter, cfg *config.Config) connect.UnaryInterceptorFunc {
 	interceptor := func(next connect.UnaryFunc) connect.UnaryFunc {
 		return connect.UnaryFunc(func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
@@ -32,6 +48,13 @@ func NewRateLimitInterceptor(limiter *ratelimit.Limiter, cfg *config.Config) con
 
 			allowed, err := limiter.Allow(ctx, fullKey, rlConfig.Limit, rlConfig.Window)
 			if err != nil {
+				// SECURITY: Fail-closed for sensitive endpoints when Redis is unavailable
+				if sensitiveEndpoints[procedure] {
+					log.Printf("Rate limiter error for sensitive endpoint %s: %v - failing closed", procedure, err)
+					return nil, connect.NewError(connect.CodeUnavailable, errors.New("service temporarily unavailable, please try again later"))
+				}
+				// Fail-open for non-sensitive endpoints
+				log.Printf("Rate limiter error for endpoint %s: %v - allowing request", procedure, err)
 				return next(ctx, req)
 			}
 

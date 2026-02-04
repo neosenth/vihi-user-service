@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -22,10 +23,19 @@ var (
 	ErrInvalidIssuer = errors.New("invalid token issuer")
 )
 
+// jwksCache holds cached JWKS with thread-safe access
+type jwksCache struct {
+	mu        sync.RWMutex
+	keys      *JWKSet
+	expiresAt time.Time
+}
+
 type GoogleOAuth struct {
 	clientID     string
 	clientSecret string
 	client       *http.Client
+	cache        *jwksCache
+	cacheTTL     time.Duration
 }
 
 // TokenResponse represents the response from Google's token endpoint
@@ -67,6 +77,8 @@ func NewGoogleOAuth(clientID, clientSecret string) *GoogleOAuth {
 		clientID:     clientID,
 		clientSecret: clientSecret,
 		client:       &http.Client{Timeout: 10 * time.Second},
+		cache:        &jwksCache{},
+		cacheTTL:     1 * time.Hour, // Google rotates keys approximately every 24 hours
 	}
 }
 
@@ -150,8 +162,26 @@ func (g *GoogleOAuth) VerifyIDToken(ctx context.Context, idToken string) (*Googl
 	return claims, nil
 }
 
-// fetchJWKS fetches Google's JSON Web Key Set
+// fetchJWKS fetches Google's JSON Web Key Set with caching
 func (g *GoogleOAuth) fetchJWKS(ctx context.Context) (*JWKSet, error) {
+	// Check cache first (read lock)
+	g.cache.mu.RLock()
+	if g.cache.keys != nil && time.Now().Before(g.cache.expiresAt) {
+		keys := g.cache.keys
+		g.cache.mu.RUnlock()
+		return keys, nil
+	}
+	g.cache.mu.RUnlock()
+
+	// Cache miss or expired - fetch new keys (write lock)
+	g.cache.mu.Lock()
+	defer g.cache.mu.Unlock()
+
+	// Double-check after acquiring write lock (another goroutine may have refreshed)
+	if g.cache.keys != nil && time.Now().Before(g.cache.expiresAt) {
+		return g.cache.keys, nil
+	}
+
 	req, err := http.NewRequestWithContext(ctx, "GET", "https://www.googleapis.com/oauth2/v3/certs", nil)
 	if err != nil {
 		return nil, err
@@ -159,11 +189,19 @@ func (g *GoogleOAuth) fetchJWKS(ctx context.Context) (*JWKSet, error) {
 
 	resp, err := g.client.Do(req)
 	if err != nil {
+		// If fetch fails but we have stale cache, use it
+		if g.cache.keys != nil {
+			return g.cache.keys, nil
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		// If fetch fails but we have stale cache, use it
+		if g.cache.keys != nil {
+			return g.cache.keys, nil
+		}
 		return nil, fmt.Errorf("failed to fetch JWKS: status %d", resp.StatusCode)
 	}
 
@@ -171,6 +209,10 @@ func (g *GoogleOAuth) fetchJWKS(ctx context.Context) (*JWKSet, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
 		return nil, err
 	}
+
+	// Update cache
+	g.cache.keys = &jwks
+	g.cache.expiresAt = time.Now().Add(g.cacheTTL)
 
 	return &jwks, nil
 }

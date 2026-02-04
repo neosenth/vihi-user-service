@@ -15,6 +15,8 @@ type BlockRepository interface {
 	Delete(ctx context.Context, blockerID, blockedID uuid.UUID) error
 	IsBlocked(ctx context.Context, blockerID, blockedID uuid.UUID) (bool, error)
 	IsBlockedEither(ctx context.Context, userID1, userID2 uuid.UUID) (bool, error)
+	// GetBlockedUserIDs returns a set of user IDs that are blocked (either direction) for batch filtering
+	GetBlockedUserIDs(ctx context.Context, userID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]bool, error)
 	GetBlockedUsers(ctx context.Context, blockerID uuid.UUID, limit, offset int) ([]*models.User, error)
 	CountBlocked(ctx context.Context, blockerID uuid.UUID) (int64, error)
 }
@@ -69,6 +71,43 @@ func (r *blockRepository) IsBlockedEither(ctx context.Context, userID1, userID2 
 	var exists bool
 	err := r.db.QueryRowContext(ctx, query, userID1, userID2).Scan(&exists)
 	return exists, err
+}
+
+// GetBlockedUserIDs returns a map of user IDs that are blocked (either direction) for batch filtering
+// This is optimized for filtering search results - single query instead of N queries
+func (r *blockRepository) GetBlockedUserIDs(ctx context.Context, userID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	if len(targetIDs) == 0 {
+		return make(map[uuid.UUID]bool), nil
+	}
+
+	// Build the query with ANY for efficient batch lookup
+	query := `
+		SELECT DISTINCT 
+			CASE 
+				WHEN blocker_id = $1 THEN blocked_id 
+				ELSE blocker_id 
+			END as blocked_user_id
+		FROM user_blocks 
+		WHERE (blocker_id = $1 AND blocked_id = ANY($2))
+		   OR (blocked_id = $1 AND blocker_id = ANY($2))
+	`
+
+	rows, err := r.db.QueryContext(ctx, query, userID, targetIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	blockedMap := make(map[uuid.UUID]bool)
+	for rows.Next() {
+		var blockedID uuid.UUID
+		if err := rows.Scan(&blockedID); err != nil {
+			return nil, err
+		}
+		blockedMap[blockedID] = true
+	}
+
+	return blockedMap, rows.Err()
 }
 
 func (r *blockRepository) GetBlockedUsers(ctx context.Context, blockerID uuid.UUID, limit, offset int) ([]*models.User, error) {
