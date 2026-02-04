@@ -127,8 +127,18 @@ func (g *GoogleOAuth) VerifyIDToken(ctx context.Context, idToken string) (*Googl
 		return nil, ErrInvalidIssuer
 	}
 
-	// Verify audience (client ID)
-	if claims.Audience[0] != g.clientID {
+	// Verify audience (client ID) — token may have one or more audiences
+	if len(claims.Audience) == 0 {
+		return nil, fmt.Errorf("%w: missing audience", ErrInvalidToken)
+	}
+	audienceOK := false
+	for _, aud := range claims.Audience {
+		if aud == g.clientID {
+			audienceOK = true
+			break
+		}
+	}
+	if !audienceOK {
 		return nil, fmt.Errorf("%w: audience mismatch", ErrInvalidToken)
 	}
 

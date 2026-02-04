@@ -903,6 +903,16 @@ func (s *UserService) GoogleAuth(ctx context.Context, idToken, deviceID, deviceN
 				CreatedAt:    time.Now(),
 				UpdatedAt:    time.Now(),
 			}
+			// Populate profile from Google claims when available
+			if claims.GivenName != "" {
+				user.FirstName = &claims.GivenName
+			}
+			if claims.FamilyName != "" {
+				user.LastName = &claims.FamilyName
+			}
+			if claims.Picture != "" {
+				user.AvatarURL = &claims.Picture
+			}
 
 			if err := s.userRepo.Create(ctx, user); err != nil {
 				return nil, "", "", time.Time{}, false, err
@@ -1009,6 +1019,16 @@ func (s *UserService) GoogleAuthCallback(ctx context.Context, code, redirectURI,
 				Verified:     true, // Google login from token implies verification
 				CreatedAt:    time.Now(),
 				UpdatedAt:    time.Now(),
+			}
+			// Populate profile from Google claims when available
+			if claims.GivenName != "" {
+				user.FirstName = &claims.GivenName
+			}
+			if claims.FamilyName != "" {
+				user.LastName = &claims.FamilyName
+			}
+			if claims.Picture != "" {
+				user.AvatarURL = &claims.Picture
 			}
 
 			if err := s.userRepo.Create(ctx, user); err != nil {
