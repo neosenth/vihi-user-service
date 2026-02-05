@@ -20,7 +20,6 @@ import (
 	"connectrpc.com/grpcreflect"
 	_ "github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
-	"github.com/rs/cors"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 
@@ -233,16 +232,8 @@ func main() {
 		w.Write([]byte("OK"))
 	})
 
-	// CORS Setup - Use configured origins instead of wildcard
-	corsHandler := cors.New(cors.Options{
-		AllowedOrigins:   cfg.CORS.AllowedOrigins,
-		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", "Connect-Protocol-Version"},
-		ExposedHeaders:   []string{"Link"},
-		AllowCredentials: cfg.CORS.AllowCredentials,
-		MaxAge:           300, // Maximum value not ignored by any of major browsers
-	})
-	log.Printf("CORS configured with origins: %v", cfg.CORS.AllowedOrigins)
+	// Note: CORS is handled by the gateway - this service is not directly exposed to browsers
+	// All client requests go through gateway which handles CORS headers
 
 	// Use h2c so we can serve HTTP/2 without TLS (for development/internal communication)
 	serverPort := cfg.Server.Port
@@ -252,7 +243,7 @@ func main() {
 	srv := &http.Server{
 		Addr: addr,
 		// Wrapper for h2c to support HTTP/2 over cleartext
-		Handler:      h2c.NewHandler(corsHandler.Handler(mux), &http2.Server{}),
+		Handler:      h2c.NewHandler(mux, &http2.Server{}),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  120 * time.Second,

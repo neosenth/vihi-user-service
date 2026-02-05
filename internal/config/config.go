@@ -70,10 +70,7 @@ type PasswordConfig struct {
 	RequireSpecial   bool
 }
 
-type CORSConfig struct {
-	AllowedOrigins   []string
-	AllowCredentials bool
-}
+// Note: CORS is handled by the gateway, not individual services
 
 type OTPConfig struct {
 	Expiry        time.Duration
@@ -119,7 +116,6 @@ type Config struct {
 	Storage  StorageConfig
 	Service  ServiceConfig
 	Password PasswordConfig
-	CORS     CORSConfig
 }
 
 func Load() *Config {
@@ -165,13 +161,6 @@ func Load() *Config {
 		for i, addr := range sentinelAddrs {
 			sentinelAddrs[i] = strings.TrimSpace(addr)
 		}
-	}
-
-	// CORS configuration
-	corsOrigins := getEnvSlice("CORS_ALLOWED_ORIGINS", []string{})
-	if len(corsOrigins) == 0 {
-		log.Println("Warning: CORS_ALLOWED_ORIGINS not set, defaulting to localhost only")
-		corsOrigins = []string{"http://localhost:3000", "http://localhost:8080"}
 	}
 
 	cfg := &Config{
@@ -254,10 +243,7 @@ func Load() *Config {
 			RequireNumber:    getEnvAsBool("PASSWORD_REQUIRE_NUMBER", true),
 			RequireSpecial:   getEnvAsBool("PASSWORD_REQUIRE_SPECIAL", true),
 		},
-		CORS: CORSConfig{
-			AllowedOrigins:   corsOrigins,
-			AllowCredentials: getEnvAsBool("CORS_ALLOW_CREDENTIALS", true),
-		},
+		// Note: CORS is handled by the gateway, not individual services
 	}
 
 	// Initialize Rate Limits

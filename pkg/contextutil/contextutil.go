@@ -8,6 +8,7 @@ const (
 	TraceIDKey      contextKey = "trace_id"
 	UserIDKey       contextKey = "user_id"
 	UserUsernameKey contextKey = "user_username"
+	ClientIPKey     contextKey = "client_ip"
 )
 
 // GetTraceID retrieves the trace ID from context
@@ -52,4 +53,17 @@ func MustGetUserID(ctx context.Context) string {
 		panic("user ID not found in context - auth interceptor may not have run")
 	}
 	return userID
+}
+
+// WithClientIP adds client IP to context
+func WithClientIP(ctx context.Context, clientIP string) context.Context {
+	return context.WithValue(ctx, ClientIPKey, clientIP)
+}
+
+// GetClientIP retrieves the client IP from context
+func GetClientIP(ctx context.Context) string {
+	if clientIP, ok := ctx.Value(ClientIPKey).(string); ok {
+		return clientIP
+	}
+	return ""
 }

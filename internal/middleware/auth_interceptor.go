@@ -25,6 +25,11 @@ const (
 	HeaderServiceName = "X-Service-Name" // Name of the calling service
 )
 
+// Headers for client information (set by gateway)
+const (
+	HeaderClientIP = "X-Client-IP" // Real client IP address (set by gateway after proper extraction)
+)
+
 // NewAuthInterceptor creates a Connect interceptor that validates
 // authentication headers from the gateway for protected endpoints.
 // All endpoints are protected by default unless explicitly listed as public in config.
@@ -113,6 +118,12 @@ func NewAuthInterceptor(cfg *config.Config) connect.UnaryInterceptorFunc {
 			username := req.Header().Get(HeaderUserUsername)
 			if username != "" {
 				ctx = contextutil.WithUserUsername(ctx, username)
+			}
+
+			// Add client IP to context if provided by gateway
+			clientIP := req.Header().Get(HeaderClientIP)
+			if clientIP != "" {
+				ctx = contextutil.WithClientIP(ctx, clientIP)
 			}
 
 			return next(ctx, req)
