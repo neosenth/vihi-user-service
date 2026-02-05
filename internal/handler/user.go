@@ -44,7 +44,7 @@ func (h *UserHandler) Register(ctx context.Context, req *connect.Request[userv1.
 	}
 
 	return connect.NewResponse(&userv1.RegisterResponse{
-		User: toProtoUser(user),
+		User: toProtoUserSelf(user),
 	}), nil
 }
 
@@ -68,7 +68,7 @@ func (h *UserHandler) VerifyRegisterOTP(ctx context.Context, req *connect.Reques
 	}
 
 	return connect.NewResponse(&userv1.VerifyRegisterOTPResponse{
-		User:         toProtoUser(user),
+		User:         toProtoUserSelf(user),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    expiresAt.Unix(),
@@ -156,7 +156,7 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *connect.Request[userv
 	}
 
 	return connect.NewResponse(&userv1.UpdateUserResponse{
-		User: toProtoUser(updatedUser),
+		User: toProtoUserSelf(updatedUser),
 	}), nil
 }
 
@@ -262,7 +262,7 @@ func (h *UserHandler) Authenticate(ctx context.Context, req *connect.Request[use
 	}
 
 	return connect.NewResponse(&userv1.AuthenticateResponse{
-		User:         toProtoUser(user),
+		User:         toProtoUserSelf(user),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    expiresAt.Unix(),
@@ -521,7 +521,7 @@ func (h *UserHandler) VerifyPhoneLoginOTP(ctx context.Context, req *connect.Requ
 	}
 
 	return connect.NewResponse(&userv1.VerifyPhoneLoginOTPResponse{
-		User:         toProtoUser(user),
+		User:         toProtoUserSelf(user),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    expiresAt.Unix(),
@@ -541,7 +541,7 @@ func (h *UserHandler) GoogleAuth(ctx context.Context, req *connect.Request[userv
 	}
 
 	return connect.NewResponse(&userv1.GoogleAuthResponse{
-		User:         toProtoUser(user),
+		User:         toProtoUserSelf(user),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    expiresAt.Unix(),
@@ -578,7 +578,7 @@ func (h *UserHandler) GoogleAuthCallback(ctx context.Context, req *connect.Reque
 	}
 
 	return connect.NewResponse(&userv1.GoogleAuthCallbackResponse{
-		User:         toProtoUser(user),
+		User:         toProtoUserSelf(user),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    expiresAt.Unix(),
@@ -602,7 +602,7 @@ func (h *UserHandler) LinkGoogleAccount(ctx context.Context, req *connect.Reques
 
 	return connect.NewResponse(&userv1.LinkGoogleAccountResponse{
 		Success: true,
-		User:    toProtoUser(user),
+		User:    toProtoUserSelf(user),
 	}), nil
 }
 
@@ -621,7 +621,7 @@ func (h *UserHandler) UpdateUsername(ctx context.Context, req *connect.Request[u
 	}
 
 	return connect.NewResponse(&userv1.UpdateUsernameResponse{
-		User:                toProtoUser(user),
+		User:                toProtoUserSelf(user),
 		NextChangeAllowedAt: nextChangeAt.Unix(),
 	}), nil
 }
@@ -679,7 +679,7 @@ func (h *UserHandler) ConfirmSetEmail(ctx context.Context, req *connect.Request[
 
 	return connect.NewResponse(&userv1.ConfirmSetEmailResponse{
 		Success: true,
-		User:    toProtoUser(user),
+		User:    toProtoUserSelf(user),
 	}), nil
 }
 
@@ -736,7 +736,7 @@ func (h *UserHandler) ConfirmSetPhone(ctx context.Context, req *connect.Request[
 
 	return connect.NewResponse(&userv1.ConfirmSetPhoneResponse{
 		Success: true,
-		User:    toProtoUser(user),
+		User:    toProtoUserSelf(user),
 	}), nil
 }
 
@@ -796,7 +796,7 @@ func (h *UserHandler) ConfirmPasswordChange(ctx context.Context, req *connect.Re
 
 	return connect.NewResponse(&userv1.ConfirmPasswordChangeResponse{
 		Success: true,
-		User:    toProtoUser(user),
+		User:    toProtoUserSelf(user),
 	}), nil
 }
 
@@ -855,12 +855,40 @@ func (h *UserHandler) RevokeSession(ctx context.Context, req *connect.Request[us
 
 // Helpers
 
-// toProtoUser converts an internal User model to its Protobuf representation.
-func toProtoUser(u *models.User) *userv1.User {
+// toProtoUserSelf converts an internal User model to its Protobuf representation for the user's own data.
+// Email/phone are only exposed after verification. Does NOT include the verified field.
+func toProtoUserSelf(u *models.User) *userv1.User {
 	if u == nil {
 		return nil
 	}
 
+	// Only expose email/phone after user is verified (security: don't leak unverified contact info)
+	var email, phone string
+	if u.Verified {
+		email = getStringValue(u.Email)
+		phone = getStringValue(u.Phone)
+	}
+
+	return buildProtoUser(u, email, phone, false)
+}
+
+// toProtoUserAdmin converts an internal User model to its Protobuf representation for admin APIs.
+// Includes all fields including verified status and always shows email/phone.
+// ONLY use this function in admin-only APIs (UpdateUserRole, BanUser, UnbanUser, GetUsersByRole).
+func toProtoUserAdmin(u *models.User) *userv1.User {
+	if u == nil {
+		return nil
+	}
+
+	// Admins can see all email/phone regardless of verification status
+	email := getStringValue(u.Email)
+	phone := getStringValue(u.Phone)
+
+	return buildProtoUser(u, email, phone, true)
+}
+
+// buildProtoUser is the shared builder for User proto conversion.
+func buildProtoUser(u *models.User, email, phone string, includeVerified bool) *userv1.User {
 	// Determine auth provider
 	var authProvider userv1.AuthProvider
 	switch u.AuthProvider {
@@ -929,11 +957,17 @@ func toProtoUser(u *models.User) *userv1.User {
 		deletionScheduledAt = u.DeletionScheduledAt.Unix()
 	}
 
+	// Verified field (only set for admin APIs)
+	var verified bool
+	if includeVerified {
+		verified = u.Verified
+	}
+
 	p := &userv1.User{
 		Id:                   u.ID.String(),
 		Username:             u.Username,
-		Email:                getStringValue(u.Email),
-		Phone:                getStringValue(u.Phone),
+		Email:                email,
+		Phone:                phone,
 		AvatarUrl:            getStringValue(u.AvatarURL),
 		Bio:                  getStringValue(u.Bio),
 		FirstName:            getStringValue(u.FirstName),
@@ -956,6 +990,7 @@ func toProtoUser(u *models.User) *userv1.User {
 		FollowingCount:       u.FollowingCount,
 		CreatedAt:            u.CreatedAt.Unix(),
 		UpdatedAt:            u.UpdatedAt.Unix(),
+		Verified:             verified,
 	}
 	return p
 }
@@ -1058,7 +1093,7 @@ func (h *UserHandler) GetMe(ctx context.Context, req *connect.Request[userv1.Get
 	}
 
 	return connect.NewResponse(&userv1.GetMeResponse{
-		User: toProtoUser(user),
+		User: toProtoUserSelf(user),
 	}), nil
 }
 
@@ -1317,7 +1352,7 @@ func (h *UserHandler) UpdateUserRole(ctx context.Context, req *connect.Request[u
 
 	return connect.NewResponse(&userv1.UpdateUserRoleResponse{
 		Success: true,
-		User:    toProtoUser(user),
+		User:    toProtoUserAdmin(user),
 	}), nil
 }
 
@@ -1347,7 +1382,7 @@ func (h *UserHandler) BanUser(ctx context.Context, req *connect.Request[userv1.B
 
 	return connect.NewResponse(&userv1.BanUserResponse{
 		Success: true,
-		User:    toProtoUser(user),
+		User:    toProtoUserAdmin(user),
 	}), nil
 }
 
@@ -1364,7 +1399,7 @@ func (h *UserHandler) UnbanUser(ctx context.Context, req *connect.Request[userv1
 
 	return connect.NewResponse(&userv1.UnbanUserResponse{
 		Success: true,
-		User:    toProtoUser(user),
+		User:    toProtoUserAdmin(user),
 	}), nil
 }
 
@@ -1403,7 +1438,7 @@ func (h *UserHandler) GetUsersByRole(ctx context.Context, req *connect.Request[u
 
 	protoUsers := make([]*userv1.User, len(users))
 	for i, u := range users {
-		protoUsers[i] = toProtoUser(u)
+		protoUsers[i] = toProtoUserAdmin(u)
 	}
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
@@ -1436,7 +1471,7 @@ func (h *UserHandler) UnlinkGoogleAccount(ctx context.Context, req *connect.Requ
 
 	return connect.NewResponse(&userv1.UnlinkGoogleAccountResponse{
 		Success: true,
-		User:    toProtoUser(user),
+		User:    toProtoUserSelf(user),
 	}), nil
 }
 
@@ -1547,6 +1582,6 @@ func (h *UserHandler) ConfirmAvatarUpload(ctx context.Context, req *connect.Requ
 	}
 
 	return connect.NewResponse(&userv1.ConfirmAvatarUploadResponse{
-		User: toProtoUser(user),
+		User: toProtoUserSelf(user),
 	}), nil
 }

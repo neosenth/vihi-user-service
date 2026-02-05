@@ -173,7 +173,7 @@ func (s *UserService) ResendRegisterOTP(ctx context.Context, email string) (bool
 
 		// Cooldown passed - resend same OTP
 		if user.Email == nil {
-			return false, "", 0, errutil.NewInternalError(ctx, "user has no email")
+			return false, "", 0, errutil.NewInternalError(ctx, "unable to send OTP to this account")
 		}
 		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, existingOTP.Code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
 			return false, "", 0, err
@@ -221,7 +221,7 @@ func (s *UserService) ResendRegisterOTP(ctx context.Context, email string) (bool
 	}
 
 	if user.Email == nil {
-		return false, "", 0, errutil.NewInternalError(ctx, "user has no email")
+		return false, "", 0, errutil.NewInternalError(ctx, "unable to send OTP to this account")
 	}
 	if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
 		return false, "", 0, err
@@ -543,7 +543,7 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 	switch channel {
 	case "email":
 		if user.Email == nil {
-			return "", errutil.NewInternalError(ctx, "user has no email")
+			return "", errutil.NewInternalError(ctx, "unable to send OTP to this account")
 		}
 		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
 			// Log error but don't fail the operation since OTP is created?
@@ -552,7 +552,7 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 		}
 	case "sms":
 		if user.Phone == nil {
-			return "", errutil.NewInternalError(ctx, "user has no phone")
+			return "", errutil.NewInternalError(ctx, "unable to send OTP to this account")
 		}
 		if err := s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.OTP.SMSVerificationTemplate); err != nil {
 			return "", err
@@ -890,7 +890,7 @@ func (s *UserService) generateUniqueUsername(ctx context.Context) (string, error
 			return "", err
 		}
 	}
-	return "", errutil.NewInternalError(ctx, "failed to generate unique username")
+	return "", errutil.NewInternalError(ctx, "unable to complete registration, please try again")
 }
 
 // enforceSessionLimits enforces the maximum number of sessions per user
