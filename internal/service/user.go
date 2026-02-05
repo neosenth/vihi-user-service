@@ -822,15 +822,19 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 	} else if err != nil {
 		return nil, "", "", time.Time{}, false, err
 	} else {
-		// Existing user - must be verified to log in via phone
-		if !user.Verified {
-			return nil, "", "", time.Time{}, false, errutil.NewPermissionDeniedError(ctx, "account not verified", nil)
-		}
+		// Existing user logging in via phone - phone OTP verification implies they're verified
+		// Check banned first
 		if err := s.checkUserBanned(ctx, user); err != nil {
 			return nil, "", "", time.Time{}, false, err
 		}
+		// // Ensure verified flag is set (fixes legacy users created before verified field was added)
+		// if !user.Verified {
+		// 	user.Verified = true
+		// 	if err := s.userRepo.Update(ctx, user); err != nil {
+		// 		return nil, "", "", time.Time{}, false, err
+		// 	}
+		// }
 	}
-	// Phone is already set after verification, no need to update
 
 	// Generate tokens
 	accessToken, accessExpires, err := s.jwtManager.GenerateAccessToken(user.ID, user.Username, user.Role)
@@ -1839,6 +1843,10 @@ func (s *UserService) ConfirmPasswordChange(ctx context.Context, userID uuid.UUI
 		return nil, err
 	}
 
+	// SECURITY: Invalidate all sessions on password change (except current if we had it)
+	// This ensures that any stolen sessions are revoked when user changes password
+	_, _ = s.invalidateSessionsForUser(ctx, userID, nil)
+
 	return s.userRepo.GetByID(ctx, userID)
 }
 
@@ -2516,8 +2524,35 @@ func maskContact(contact string) string {
 
 // Avatar Upload
 
+// allowedAvatarContentTypes defines allowed content types for avatar uploads
+var allowedAvatarContentTypes = map[string]bool{
+	"image/jpeg": true,
+	"image/jpg":  true,
+	"image/png":  true,
+	"image/gif":  true,
+	"image/webp": true,
+}
+
+// maxAvatarFileSize is the maximum allowed file size for avatars (5MB)
+const maxAvatarFileSize int64 = 5 * 1024 * 1024
+
 func (s *UserService) InitiateAvatarUpload(ctx context.Context, userID uuid.UUID, filename string, fileSize int64, contentType string) (string, string, map[string]string, error) {
-	key := fmt.Sprintf("avatars/%s/%d_%s", userID.String(), time.Now().Unix(), filename)
+	// SECURITY: Validate content type
+	if !allowedAvatarContentTypes[contentType] {
+		return "", "", nil, errutil.NewInvalidArgumentError(ctx, "invalid content type, allowed: jpeg, png, gif, webp", map[string]string{"contentType": "must be an image type"})
+	}
+
+	// SECURITY: Validate file size
+	if fileSize <= 0 || fileSize > maxAvatarFileSize {
+		return "", "", nil, errutil.NewInvalidArgumentError(ctx, "invalid file size, max 5MB allowed", map[string]string{"fileSize": "must be between 1 byte and 5MB"})
+	}
+
+	// SECURITY: Sanitize filename (remove path separators)
+	sanitizedFilename := strings.ReplaceAll(filename, "/", "_")
+	sanitizedFilename = strings.ReplaceAll(sanitizedFilename, "\\", "_")
+	sanitizedFilename = strings.ReplaceAll(sanitizedFilename, "..", "_")
+
+	key := fmt.Sprintf("avatars/%s/%d_%s", userID.String(), time.Now().Unix(), sanitizedFilename)
 
 	req, err := s.presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
 		Bucket:        aws.String(s.config.Storage.BucketName),
@@ -2543,6 +2578,13 @@ func (s *UserService) InitiateAvatarUpload(ctx context.Context, userID uuid.UUID
 func (s *UserService) ConfirmAvatarUpload(ctx context.Context, userID uuid.UUID, uploadID, etag string) (*models.User, error) {
 	// Simple validation, assuming uploadID is the Key
 	key := uploadID
+
+	// SECURITY: Validate that the upload belongs to this user
+	// The key format is: avatars/{userID}/{timestamp}_{filename}
+	expectedPrefix := fmt.Sprintf("avatars/%s/", userID.String())
+	if !strings.HasPrefix(key, expectedPrefix) {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid upload", map[string]string{"uploadId": "upload does not belong to this user"})
+	}
 
 	// Check if object exists (optional but recommended)
 	_, err := s.s3Client.HeadObject(ctx, &s3.HeadObjectInput{

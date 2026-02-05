@@ -856,7 +856,7 @@ func (h *UserHandler) RevokeSession(ctx context.Context, req *connect.Request[us
 // Helpers
 
 // toProtoUserSelf converts an internal User model to its Protobuf representation for the user's own data.
-// Email/phone are only exposed after verification. Does NOT include the verified field.
+// Email/phone are only exposed after verification. Includes verified status for the user's own data.
 func toProtoUserSelf(u *models.User) *userv1.User {
 	if u == nil {
 		return nil
@@ -869,11 +869,11 @@ func toProtoUserSelf(u *models.User) *userv1.User {
 		phone = getStringValue(u.Phone)
 	}
 
-	return buildProtoUser(u, email, phone, false)
+	return buildProtoUser(u, email, phone, true)
 }
 
 // toProtoUserAdmin converts an internal User model to its Protobuf representation for admin APIs.
-// Includes all fields including verified status and always shows email/phone.
+// Always shows email/phone regardless of verification status (admins need full visibility).
 // ONLY use this function in admin-only APIs (UpdateUserRole, BanUser, UnbanUser, GetUsersByRole).
 func toProtoUserAdmin(u *models.User) *userv1.User {
 	if u == nil {
