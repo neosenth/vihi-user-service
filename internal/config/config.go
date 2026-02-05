@@ -321,8 +321,8 @@ func Load() *Config {
 
 	// Initialize Internal Endpoints (service-to-service only, NOT accessible via gateway)
 	cfg.Service.InternalEndpoints = map[string]bool{
-		"/user.v1.UserService/ValidateToken": true, // Gateway JWT validation
-		"/user.v1.UserService/GetUser":       true, // Service-to-service user lookup
+		"/user.v1.InternalUserService/ValidateToken": true, // Gateway JWT validation
+		"/user.v1.InternalUserService/GetUser":       true, // Service-to-service user lookup
 	}
 
 	return cfg

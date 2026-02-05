@@ -207,17 +207,26 @@ func main() {
 	}
 
 	// Create Connect Handler
-	path, handler := userv1connect.NewUserServiceHandler(
+	path, userH := userv1connect.NewUserServiceHandler(
 		handler.NewUserHandler(userService, cfg),
 		connect.WithInterceptors(interceptors...),
 	)
 
-	// Register reflection service on gRPC
+	// Create Internal User Service Handler (service-to-service only)
+	internalUserHandler := handler.NewInternalUserServiceHandler(userService, cfg)
+	internalPath, internalH := userv1connect.NewInternalUserServiceHandler(
+		internalUserHandler,
+		connect.WithInterceptors(interceptors...),
+	)
+
+	// Register reflection service on gRPC (both public and internal for service discovery)
 	reflector := grpcreflect.NewStaticReflector(
-		userv1connect.UserServiceName, // Changed to use constant
+		userv1connect.UserServiceName,
+		userv1connect.InternalUserServiceName,
 	)
 	mux := http.NewServeMux()
-	mux.Handle(path, handler)
+	mux.Handle(path, userH)
+	mux.Handle(internalPath, internalH)
 
 	// Enable reflection if configured
 	if cfg.Service.EnableReflection {

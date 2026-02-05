@@ -283,24 +283,6 @@ func (h *UserHandler) RefreshToken(ctx context.Context, req *connect.Request[use
 	}), nil
 }
 
-// ValidateToken checks if a given access token is currently valid.
-func (h *UserHandler) ValidateToken(ctx context.Context, req *connect.Request[userv1.ValidateTokenRequest]) (*connect.Response[userv1.ValidateTokenResponse], error) {
-	userID, username, role, expiresAt, err := h.service.ValidateToken(ctx, req.Msg.Token)
-	if err != nil {
-		return connect.NewResponse(&userv1.ValidateTokenResponse{
-			Valid: false,
-		}), nil
-	}
-
-	return connect.NewResponse(&userv1.ValidateTokenResponse{
-		Valid:     true,
-		UserId:    userID.String(),
-		Username:  username,
-		Role:      role,
-		ExpiresAt: expiresAt.Unix(),
-	}), nil
-}
-
 // Logout invalidates a user's session by revoking their refresh token.
 func (h *UserHandler) Logout(ctx context.Context, req *connect.Request[userv1.LogoutRequest]) (*connect.Response[userv1.LogoutResponse], error) {
 	if err := h.service.Logout(ctx, req.Msg.RefreshToken); err != nil {
