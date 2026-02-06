@@ -216,9 +216,9 @@ func Load() *Config {
 		},
 		Kafka: KafkaConfig{
 			Brokers:    getEnvSlice("KAFKA_BROKERS", []string{"localhost:9092"}),
-			EmailTopic:      getEnv("KAFKA_EMAIL_TOPIC", "email-notifications"),
-			SMSTopic:        getEnv("KAFKA_SMS_TOPIC", "sms-notifications"),
-			UserEventTopic:  getEnv("KAFKA_USER_EVENT_TOPIC", "user.events"),
+			EmailTopic:      getEnv("KAFKA_EMAIL_TOPIC", "vihi.notification.email.commands.v1"),
+			SMSTopic:        getEnv("KAFKA_SMS_TOPIC", "vihi.notification.sms.commands.v1"),
+			UserEventTopic:  getEnv("KAFKA_USER_EVENT_TOPIC", "vihi.user.events.v1"),
 		},
 		Storage: StorageConfig{
 			Endpoint:   getEnv("S3_ENDPOINT", ""),
