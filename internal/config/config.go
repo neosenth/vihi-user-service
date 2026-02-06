@@ -17,9 +17,10 @@ type RateLimitConfig struct {
 }
 
 type KafkaConfig struct {
-	Brokers    []string
-	EmailTopic string
-	SMSTopic   string
+	Brokers       []string
+	EmailTopic    string
+	SMSTopic      string
+	UserEventTopic string // user events (follow, etc.) for notification and other consumers
 }
 
 type StorageConfig struct {
@@ -215,8 +216,9 @@ func Load() *Config {
 		},
 		Kafka: KafkaConfig{
 			Brokers:    getEnvSlice("KAFKA_BROKERS", []string{"localhost:9092"}),
-			EmailTopic: getEnv("KAFKA_EMAIL_TOPIC", "email-notifications"),
-			SMSTopic:   getEnv("KAFKA_SMS_TOPIC", "sms-notifications"),
+			EmailTopic:      getEnv("KAFKA_EMAIL_TOPIC", "email-notifications"),
+			SMSTopic:        getEnv("KAFKA_SMS_TOPIC", "sms-notifications"),
+			UserEventTopic:  getEnv("KAFKA_USER_EVENT_TOPIC", "user.events"),
 		},
 		Storage: StorageConfig{
 			Endpoint:   getEnv("S3_ENDPOINT", ""),

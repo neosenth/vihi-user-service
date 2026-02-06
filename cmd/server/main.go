@@ -143,6 +143,7 @@ func main() {
 		cfg.Kafka.Brokers,
 		cfg.Kafka.EmailTopic,
 		cfg.Kafka.SMSTopic,
+		cfg.Kafka.UserEventTopic,
 		emailOTPConfig,
 		smsOTPConfig,
 	)

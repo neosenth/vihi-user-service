@@ -22,14 +22,15 @@ type SMSOTPConfig struct {
 }
 
 type OTPPublisher struct {
-	writer      *kafka.Writer
-	emailTopic  string
-	smsTopic    string
-	emailConfig *EmailOTPConfig
-	smsConfig   *SMSOTPConfig
+	writer         *kafka.Writer
+	emailTopic     string
+	smsTopic       string
+	userEventTopic string
+	emailConfig    *EmailOTPConfig
+	smsConfig      *SMSOTPConfig
 }
 
-func NewOTPPublisher(brokers []string, emailTopic, smsTopic string, emailConfig *EmailOTPConfig, smsConfig *SMSOTPConfig) (*OTPPublisher, error) {
+func NewOTPPublisher(brokers []string, emailTopic, smsTopic, userEventTopic string, emailConfig *EmailOTPConfig, smsConfig *SMSOTPConfig) (*OTPPublisher, error) {
 	if len(brokers) == 0 {
 		return nil, fmt.Errorf("no brokers provided")
 	}
@@ -39,12 +40,73 @@ func NewOTPPublisher(brokers []string, emailTopic, smsTopic string, emailConfig 
 		Balancer: &kafka.LeastBytes{},
 	}
 	return &OTPPublisher{
-		writer:      writer,
-		emailTopic:  emailTopic,
-		smsTopic:    smsTopic,
-		emailConfig: emailConfig,
-		smsConfig:   smsConfig,
+		writer:         writer,
+		emailTopic:     emailTopic,
+		smsTopic:       smsTopic,
+		userEventTopic: userEventTopic,
+		emailConfig:    emailConfig,
+		smsConfig:      smsConfig,
 	}, nil
+}
+
+// CloudEvents 1.0 envelope for user.events (consistent with video/chat/ixns)
+const (
+	UserEventTypeFollowCreated = "vihi.user.follow.created"
+	UserEventSource            = "/services/user-service"
+)
+
+// CloudEventEnvelope is CloudEvents v1.0 structure for user.events
+type CloudEventEnvelope struct {
+	SpecVersion string          `json:"specversion"`
+	Type        string          `json:"type"`
+	Source      string          `json:"source"`
+	ID          string          `json:"id"`
+	Time        time.Time       `json:"time"`
+	Data        json.RawMessage `json:"data"`
+}
+
+// UserFollowEventData is the payload inside CloudEvent data for follow events
+type UserFollowEventData struct {
+	FollowerID  string `json:"follower_id"`
+	FollowingID string `json:"following_id"`
+	Timestamp   int64  `json:"timestamp"`
+}
+
+// PublishFollowEvent publishes a follow event to user.events as CloudEvents (notification service consumes by type)
+func (p *OTPPublisher) PublishFollowEvent(ctx context.Context, followerID, followingID string) error {
+	if p.userEventTopic == "" {
+		return nil
+	}
+	data := UserFollowEventData{
+		FollowerID:  followerID,
+		FollowingID: followingID,
+		Timestamp:   time.Now().Unix(),
+	}
+	dataBytes, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("marshal user event data: %w", err)
+	}
+	ce := CloudEventEnvelope{
+		SpecVersion: "1.0",
+		Type:        UserEventTypeFollowCreated,
+		Source:      UserEventSource,
+		ID:          uuid.New().String(),
+		Time:        time.Now(),
+		Data:        dataBytes,
+	}
+	value, err := json.Marshal(ce)
+	if err != nil {
+		return fmt.Errorf("marshal CloudEvent: %w", err)
+	}
+	msg := kafka.Message{
+		Topic: p.userEventTopic,
+		Key:   []byte(followingID),
+		Value: value,
+	}
+	if err := p.writer.WriteMessages(ctx, msg); err != nil {
+		return fmt.Errorf("publish user event: %w", err)
+	}
+	return nil
 }
 
 // ensureTopics checks if topics exist and creates only the missing ones
@@ -128,16 +190,6 @@ func (p *OTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateNa
 	}
 
 	return nil
-}
-
-// CloudEventEnvelope represents the CloudEvents v1.0 structure
-type CloudEventEnvelope struct {
-	SpecVersion string          `json:"specversion"`
-	Type        string          `json:"type"`
-	Source      string          `json:"source"`
-	ID          string          `json:"id"`
-	Time        time.Time       `json:"time"`
-	Data        json.RawMessage `json:"data"`
 }
 
 // PublishEmailOTP publishes an Email OTP message to Kafka

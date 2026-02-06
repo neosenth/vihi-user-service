@@ -626,7 +626,13 @@ func (s *UserService) FollowUser(ctx context.Context, followerID, followingID uu
 		FollowingID: followingID,
 		CreatedAt:   time.Now(),
 	}
-	return s.followRepo.Create(ctx, follow)
+	if err := s.followRepo.Create(ctx, follow); err != nil {
+		return err
+	}
+	if s.kafkaPublisher != nil {
+		_ = s.kafkaPublisher.PublishFollowEvent(ctx, followerID.String(), followingID.String())
+	}
+	return nil
 }
 
 func (s *UserService) UnfollowUser(ctx context.Context, followerID, followingID uuid.UUID) error {
