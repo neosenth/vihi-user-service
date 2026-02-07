@@ -10,8 +10,10 @@ import (
 	"vihi-user-service/pkg/errutil"
 )
 
-// SearchImproved performs improved search using full-text search and trigram indexes
-// This method provides better performance and relevance ranking compared to the basic ILIKE search
+// SearchImproved performs improved search using full-text search, ILIKE, and pg_trgm similarity.
+// Trigram similarity provides fuzzy/typo-tolerant matching (e.g. "jhon" matches "john").
+const similarityThreshold = 0.2
+
 func (r *userRepository) SearchImproved(ctx context.Context, searchQuery string, limit, offset int) ([]*models.User, int64, error) {
 	if len(searchQuery) < 2 {
 		return nil, 0, errutil.ErrInvalidArgument
@@ -21,8 +23,7 @@ func (r *userRepository) SearchImproved(ctx context.Context, searchQuery string,
 	searchQuery = strings.TrimSpace(searchQuery)
 	searchPattern := "%" + searchQuery + "%"
 
-	// Prepare full-text search query
-	// Replace special characters and join with AND operator
+	// Prepare full-text search query (skip FTS when empty after sanitization to avoid to_tsquery errors)
 	replacer := strings.NewReplacer(
 		"&", "",
 		"|", "",
@@ -36,29 +37,30 @@ func (r *userRepository) SearchImproved(ctx context.Context, searchQuery string,
 	sanitized := replacer.Replace(searchQuery)
 	ftsQuery := strings.Join(strings.Fields(sanitized), " & ")
 
-	// Count query using full-text search (faster and more accurate)
+	// WHERE: (FTS when query has tokens) OR ILIKE OR trigram similarity for fuzzy match
 	countQuery := `
 		SELECT COUNT(*) FROM users 
 		WHERE (
-			to_tsvector('english', 
+			( LENGTH($1) > 0 AND to_tsvector('english', 
 				COALESCE(username, '') || ' ' || 
 				COALESCE(first_name, '') || ' ' || 
 				COALESCE(last_name, '') || ' ' ||
 				COALESCE(bio, '')
-			) @@ to_tsquery('english', $1)
+			) @@ to_tsquery('english', $1) )
 			OR username ILIKE $2
 			OR first_name ILIKE $2
 			OR last_name ILIKE $2
+			OR similarity(username, $3) > $4
+			OR similarity(COALESCE(first_name, ''), $3) > $4
+			OR similarity(COALESCE(last_name, ''), $3) > $4
 		)
 		AND (deletion_pending IS NULL OR deletion_pending = FALSE)
 	`
 	var total int64
-	if err := r.db.QueryRowContext(ctx, countQuery, ftsQuery, searchPattern).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, countQuery, ftsQuery, searchPattern, searchQuery, similarityThreshold).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("failed to count search results: %w", err)
 	}
 
-	// Search query with relevance ranking
-	// Uses full-text search for better relevance, falls back to ILIKE for partial matches
 	query := `
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
@@ -67,34 +69,39 @@ func (r *userRepository) SearchImproved(ctx context.Context, searchQuery string,
 		       created_at, updated_at
 		FROM users
 		WHERE (
-			to_tsvector('english', 
+			( LENGTH($1) > 0 AND to_tsvector('english', 
 				COALESCE(username, '') || ' ' || 
 				COALESCE(first_name, '') || ' ' || 
 				COALESCE(last_name, '') || ' ' ||
 				COALESCE(bio, '')
-			) @@ to_tsquery('english', $1)
+			) @@ to_tsquery('english', $1) )
 			OR username ILIKE $2
 			OR first_name ILIKE $2
 			OR last_name ILIKE $2
+			OR similarity(username, $3) > $4
+			OR similarity(COALESCE(first_name, ''), $3) > $4
+			OR similarity(COALESCE(last_name, ''), $3) > $4
 		)
 		AND (deletion_pending IS NULL OR deletion_pending = FALSE)
 		ORDER BY 
-			-- Exact username match gets highest priority
 			CASE WHEN LOWER(username) = LOWER($3) THEN 0 ELSE 1 END,
-			-- Full-text search relevance
-			ts_rank(to_tsvector('english', 
+			GREATEST(
+				COALESCE(similarity(username, $3), 0),
+				COALESCE(similarity(COALESCE(first_name, ''), $3), 0),
+				COALESCE(similarity(COALESCE(last_name, ''), $3), 0)
+			) DESC NULLS LAST,
+			CASE WHEN LENGTH($1) > 0 THEN ts_rank(to_tsvector('english', 
 				COALESCE(username, '') || ' ' || 
 				COALESCE(first_name, '') || ' ' || 
 				COALESCE(last_name, '') || ' ' ||
 				COALESCE(bio, '')
-			), to_tsquery('english', $1)) DESC,
-			-- Prefix match priority
+			), to_tsquery('english', $1)) ELSE 0 END DESC NULLS LAST,
 			CASE WHEN username ILIKE $2 THEN 0 ELSE 1 END,
 			username
-		LIMIT $4 OFFSET $5
+		LIMIT $5 OFFSET $6
 	`
 
-	rows, err := r.db.QueryContext(ctx, query, ftsQuery, searchPattern, searchQuery, limit, offset)
+	rows, err := r.db.QueryContext(ctx, query, ftsQuery, searchPattern, searchQuery, similarityThreshold, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to search users: %w", err)
 	}
