@@ -2,16 +2,18 @@ package handler
 
 import (
 	"context"
+	"math"
 
 	"connectrpc.com/connect"
+
+	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
+	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
+	"git.xsenth.com/neosenth/vihi-gen-go/user/v1/userv1connect"
 	"github.com/google/uuid"
 
 	"vihi-user-service/internal/config"
 	"vihi-user-service/internal/service"
 	"vihi-user-service/pkg/errutil"
-
-	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
-	"git.xsenth.com/neosenth/vihi-gen-go/user/v1/userv1connect"
 )
 
 // InternalUserServiceHandler implements the InternalUserService RPC handlers.
@@ -71,5 +73,93 @@ func (h *InternalUserServiceHandler) GetUser(
 
 	return connect.NewResponse(&userv1.GetUserResponse{
 		User: toPublicUser(user),
+	}), nil
+}
+
+// GetUsersBatch returns multiple users by IDs (service-to-service only).
+// Skips invalid IDs and missing users; returns only found users.
+func (h *InternalUserServiceHandler) GetUsersBatch(
+	ctx context.Context,
+	req *connect.Request[userv1.GetUsersBatchRequest],
+) (*connect.Response[userv1.GetUsersBatchResponse], error) {
+	if len(req.Msg.Ids) == 0 {
+		return connect.NewResponse(&userv1.GetUsersBatchResponse{Users: nil}), nil
+	}
+	users := make([]*userv1.PublicUser, 0, len(req.Msg.Ids))
+	for _, idStr := range req.Msg.Ids {
+		if idStr == "" {
+			continue
+		}
+		id, err := uuid.Parse(idStr)
+		if err != nil {
+			continue
+		}
+		user, err := h.service.GetUserWithBlockCheck(ctx, id, nil)
+		if err != nil {
+			continue
+		}
+		users = append(users, toPublicUser(user))
+	}
+	return connect.NewResponse(&userv1.GetUsersBatchResponse{Users: users}), nil
+}
+
+// GetUserByUsername retrieves user by username (service-to-service only).
+func (h *InternalUserServiceHandler) GetUserByUsername(
+	ctx context.Context,
+	req *connect.Request[userv1.GetUserByUsernameRequest],
+) (*connect.Response[userv1.GetUserByUsernameResponse], error) {
+	if req.Msg.Username == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "username is required", map[string]string{"username": "required"})
+	}
+	user, err := h.service.GetUserByUsername(ctx, req.Msg.Username)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&userv1.GetUserByUsernameResponse{
+		User: toPublicUser(user),
+	}), nil
+}
+
+// SearchUsers searches users by query (service-to-service only).
+func (h *InternalUserServiceHandler) SearchUsers(
+	ctx context.Context,
+	req *connect.Request[userv1.SearchUsersRequest],
+) (*connect.Response[userv1.SearchUsersResponse], error) {
+	if req.Msg.Query == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "query is required", map[string]string{"query": "required"})
+	}
+	page := int32(1)
+	pageSize := int32(h.config.Service.DefaultPageSize)
+	if req.Msg.Pagination != nil {
+		if req.Msg.Pagination.Page > 0 {
+			page = req.Msg.Pagination.Page
+		}
+		if req.Msg.Pagination.PageSize > 0 {
+			pageSize = req.Msg.Pagination.PageSize
+		}
+	}
+	if pageSize > int32(h.config.Service.MaxPageSize) {
+		pageSize = int32(h.config.Service.MaxPageSize)
+	}
+	offset := (page - 1) * pageSize
+	users, total, err := h.service.SearchUsers(ctx, req.Msg.Query, int(pageSize), int(offset))
+	if err != nil {
+		return nil, err
+	}
+	protoUsers := make([]*userv1.PublicUser, len(users))
+	for i, u := range users {
+		protoUsers[i] = toPublicUser(u)
+	}
+	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
+	return connect.NewResponse(&userv1.SearchUsersResponse{
+		Users: protoUsers,
+		Pagination: &commonv1.PaginationResponse{
+			Page:        page,
+			PageSize:    pageSize,
+			TotalItems:  total,
+			TotalPages:  totalPages,
+			HasNext:     page < totalPages,
+			HasPrevious: page > 1,
+		},
 	}), nil
 }
