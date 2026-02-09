@@ -2561,9 +2561,6 @@ func (s *UserService) InitiateAvatarUpload(ctx context.Context, userID uuid.UUID
 	// Store in media bucket under /avatars (same CDN as video-service)
 	key := fmt.Sprintf("avatars/%s/%d_%s", userID.String(), time.Now().Unix(), sanitizedFilename)
 	mediaBucket := s.config.Media.BucketName
-	if mediaBucket == "" {
-		mediaBucket = s.config.Storage.BucketName
-	}
 
 	req, err := s.presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
 		Bucket:        aws.String(mediaBucket),
@@ -2598,9 +2595,6 @@ func (s *UserService) ConfirmAvatarUpload(ctx context.Context, userID uuid.UUID,
 	}
 
 	mediaBucket := s.config.Media.BucketName
-	if mediaBucket == "" {
-		mediaBucket = s.config.Storage.BucketName
-	}
 
 	// Check if object exists (optional but recommended)
 	_, err := s.s3Client.HeadObject(ctx, &s3.HeadObjectInput{

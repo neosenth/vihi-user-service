@@ -24,11 +24,10 @@ type KafkaConfig struct {
 }
 
 type StorageConfig struct {
-	Endpoint   string
-	Region     string
-	BucketName string
-	AccessKey  string
-	SecretKey  string
+	Endpoint  string
+	Region    string
+	AccessKey string
+	SecretKey string
 }
 
 type ServerConfig struct {
@@ -229,11 +228,10 @@ func Load() *Config {
 			UserEventTopic:  getEnv("KAFKA_USER_EVENT_TOPIC", "vihi.user.events.v1"),
 		},
 		Storage: StorageConfig{
-			Endpoint:   getEnv("S3_ENDPOINT", ""),
-			Region:     getEnv("S3_REGION", "us-east-1"),
-			BucketName: getEnv("S3_BUCKET_NAME", "vihi-avatars"),
-			AccessKey:  getEnv("S3_ACCESS_KEY_ID", ""),
-			SecretKey:  getEnv("S3_SECRET_ACCESS_KEY", ""),
+			Endpoint:  getEnv("S3_ENDPOINT", ""),
+			Region:    getEnv("S3_REGION", "us-east-1"),
+			AccessKey: getEnv("S3_ACCESS_KEY_ID", ""),
+			SecretKey: getEnv("S3_SECRET_ACCESS_KEY", ""),
 		},
 		Service: ServiceConfig{
 			MaxSessionsPerUser: getEnvAsInt("MAX_SESSIONS_PER_USER", 5),
@@ -254,7 +252,7 @@ func Load() *Config {
 			RequireSpecial:   getEnvAsBool("PASSWORD_REQUIRE_SPECIAL", true),
 		},
 		Media: MediaConfig{
-			BucketName: getEnv("S3_MEDIA_BUCKET", getEnv("S3_BUCKET_NAME", "vihi-media")),
+			BucketName: getEnv("S3_MEDIA_BUCKET", "vihi-media"),
 			CDNDomain:  getEnv("MEDIA_CDN_DOMAIN", ""),
 			AuthSecret: getEnv("MEDIA_CDN_AUTH_SECRET", ""),
 		},
