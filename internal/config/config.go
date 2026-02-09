@@ -107,6 +107,13 @@ type ServiceConfig struct {
 	ServiceName        string          // Name of this service
 }
 
+// MediaConfig holds media CDN settings (same bucket/domain as video-service for avatars).
+type MediaConfig struct {
+	BucketName string // S3 media bucket (e.g. vihi-media); avatars stored under /avatars
+	CDNDomain  string // CDN domain for media URLs (e.g. media.vihi.neosenth.com)
+	AuthSecret string // Secret for signing media access tokens (JWT)
+}
+
 type Config struct {
 	Server   ServerConfig
 	Database DatabaseConfig
@@ -117,6 +124,7 @@ type Config struct {
 	Storage  StorageConfig
 	Service  ServiceConfig
 	Password PasswordConfig
+	Media    MediaConfig
 }
 
 func Load() *Config {
@@ -244,6 +252,11 @@ func Load() *Config {
 			RequireLowercase: getEnvAsBool("PASSWORD_REQUIRE_LOWERCASE", true),
 			RequireNumber:    getEnvAsBool("PASSWORD_REQUIRE_NUMBER", true),
 			RequireSpecial:   getEnvAsBool("PASSWORD_REQUIRE_SPECIAL", true),
+		},
+		Media: MediaConfig{
+			BucketName: getEnv("S3_MEDIA_BUCKET", getEnv("S3_BUCKET_NAME", "vihi-media")),
+			CDNDomain:  getEnv("MEDIA_CDN_DOMAIN", ""),
+			AuthSecret: getEnv("MEDIA_CDN_AUTH_SECRET", ""),
 		},
 		// Note: CORS is handled by the gateway, not individual services
 	}

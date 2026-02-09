@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"time"
 
@@ -1537,11 +1538,17 @@ func (h *UserHandler) InitiateAvatarUpload(ctx context.Context, req *connect.Req
 		return nil, err
 	}
 
-	return connect.NewResponse(&userv1.InitiateAvatarUploadResponse{
+	resp := connect.NewResponse(&userv1.InitiateAvatarUploadResponse{
 		UploadUrl: uploadURL,
 		UploadId:  uploadID,
 		Headers:   headers,
-	}), nil
+	})
+	// Set media token cookie so client can load avatar via CDN (same pattern as video-service)
+	if token, tokErr := h.service.GenerateMediaToken(); tokErr == nil && token != "" {
+		cookie := fmt.Sprintf("vihi_media_token=%s; Path=/; Max-Age=21600; Secure; SameSite=None", token)
+		resp.Header().Set("Set-Cookie", cookie)
+	}
+	return resp, nil
 }
 
 func (h *UserHandler) ConfirmAvatarUpload(ctx context.Context, req *connect.Request[userv1.ConfirmAvatarUploadRequest]) (*connect.Response[userv1.ConfirmAvatarUploadResponse], error) {
@@ -1563,7 +1570,13 @@ func (h *UserHandler) ConfirmAvatarUpload(ctx context.Context, req *connect.Requ
 		return nil, err
 	}
 
-	return connect.NewResponse(&userv1.ConfirmAvatarUploadResponse{
+	resp := connect.NewResponse(&userv1.ConfirmAvatarUploadResponse{
 		User: toProtoUserSelf(user),
-	}), nil
+	})
+	// Set media token cookie so client can load the new avatar URL via CDN (same pattern as video-service)
+	if token, tokErr := h.service.GenerateMediaToken(); tokErr == nil && token != "" {
+		cookie := fmt.Sprintf("vihi_media_token=%s; Path=/; Max-Age=21600; Secure; SameSite=None", token)
+		resp.Header().Set("Set-Cookie", cookie)
+	}
+	return resp, nil
 }

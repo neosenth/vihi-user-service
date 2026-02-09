@@ -2558,10 +2558,15 @@ func (s *UserService) InitiateAvatarUpload(ctx context.Context, userID uuid.UUID
 	sanitizedFilename = strings.ReplaceAll(sanitizedFilename, "\\", "_")
 	sanitizedFilename = strings.ReplaceAll(sanitizedFilename, "..", "_")
 
+	// Store in media bucket under /avatars (same CDN as video-service)
 	key := fmt.Sprintf("avatars/%s/%d_%s", userID.String(), time.Now().Unix(), sanitizedFilename)
+	mediaBucket := s.config.Media.BucketName
+	if mediaBucket == "" {
+		mediaBucket = s.config.Storage.BucketName
+	}
 
 	req, err := s.presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
-		Bucket:        aws.String(s.config.Storage.BucketName),
+		Bucket:        aws.String(mediaBucket),
 		Key:           aws.String(key),
 		ContentType:   aws.String(contentType),
 		ContentLength: aws.Int64(fileSize),
@@ -2592,26 +2597,30 @@ func (s *UserService) ConfirmAvatarUpload(ctx context.Context, userID uuid.UUID,
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid upload", map[string]string{"uploadId": "upload does not belong to this user"})
 	}
 
+	mediaBucket := s.config.Media.BucketName
+	if mediaBucket == "" {
+		mediaBucket = s.config.Storage.BucketName
+	}
+
 	// Check if object exists (optional but recommended)
 	_, err := s.s3Client.HeadObject(ctx, &s3.HeadObjectInput{
-		Bucket: aws.String(s.config.Storage.BucketName),
+		Bucket: aws.String(mediaBucket),
 		Key:    aws.String(key),
 	})
 	if err != nil {
 		return nil, errutil.NewInvalidArgumentError(ctx, "failed to verify upload", map[string]string{"uploadId": "object not found or inaccessible"})
 	}
 
-	endpoint := s.config.Storage.Endpoint
-	// Normalize endpoint for public URL
-	if !strings.HasPrefix(endpoint, "http") {
-		// If localhost/minio, assume http usually, but let's default to https for prod safety or check port?
-		endpoint = "https://" + endpoint
+	// Prefer CDN URL (same method as video-service); fallback to direct storage URL when CDN not configured
+	avatarURL := s.GetCDNURL(key, "")
+	if avatarURL == "" {
+		endpoint := s.config.Storage.Endpoint
+		if !strings.HasPrefix(endpoint, "http") {
+			endpoint = "https://" + endpoint
+		}
+		endpoint = strings.TrimSuffix(endpoint, "/")
+		avatarURL = fmt.Sprintf("%s/%s/%s", endpoint, mediaBucket, key)
 	}
-	endpoint = strings.TrimSuffix(endpoint, "/")
-
-	// Construct URL
-	// For MinIO: endpoint/bucket/key
-	avatarURL := fmt.Sprintf("%s/%s/%s", endpoint, s.config.Storage.BucketName, key)
 
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
