@@ -339,6 +339,7 @@ func Load() *Config {
 		"/user.v1.InternalUserService/GetUsersBatch":      true, // Batch user lookup
 		"/user.v1.InternalUserService/GetUserByUsername": true, // Lookup by username
 		"/user.v1.InternalUserService/SearchUsers":        true, // Search users
+		"/user.v1.InternalUserService/GetFollowing":      true, // Following list (e.g. feed service for following feed)
 	}
 
 	return cfg
