@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -978,6 +979,24 @@ func buildProtoUser(u *models.User, email, phone string, includeVerified bool) *
 	return p
 }
 
+// toUserSummary converts an internal User model to UserSummary (minimal fields for feed/profile creator display).
+func toUserSummary(u *models.User) *userv1.UserSummary {
+	if u == nil {
+		return nil
+	}
+	displayName := strings.TrimSpace(getStringValue(u.FirstName) + " " + getStringValue(u.LastName))
+	if displayName == "" {
+		displayName = u.Username
+	}
+	return &userv1.UserSummary{
+		Id:          u.ID.String(),
+		Username:    u.Username,
+		DisplayName: displayName,
+		AvatarUrl:   getStringValue(u.AvatarURL),
+		IsVerified:  u.Verified,
+	}
+}
+
 // toPublicUser converts an internal User model to its Public Protobuf representation (safe for public exposure).
 func toPublicUser(u *models.User) *userv1.PublicUser {
 	if u == nil {
@@ -1103,6 +1122,42 @@ func (h *UserHandler) GetUserByUsername(ctx context.Context, req *connect.Reques
 	return connect.NewResponse(&userv1.GetUserByUsernameResponse{
 		User: toPublicUser(user),
 	}), nil
+}
+
+// GetUserSummaries returns minimal user info by IDs (e.g. for feed creator display). Requires auth. Capped at 100 IDs per request.
+func (h *UserHandler) GetUserSummaries(ctx context.Context, req *connect.Request[userv1.GetUserSummariesRequest]) (*connect.Response[userv1.GetUserSummariesResponse], error) {
+	if len(req.Msg.UserIds) == 0 {
+		return connect.NewResponse(&userv1.GetUserSummariesResponse{Users: nil}), nil
+	}
+	const maxIDs = 100
+	ids := req.Msg.UserIds
+	if len(ids) > maxIDs {
+		ids = ids[:maxIDs]
+	}
+
+	var requesterID *uuid.UUID
+	if userIDStr := middleware.GetUserIDFromContext(ctx); userIDStr != "" {
+		if parsed, err := uuid.Parse(userIDStr); err == nil {
+			requesterID = &parsed
+		}
+	}
+
+	users := make([]*userv1.UserSummary, 0, len(ids))
+	for _, idStr := range ids {
+		if idStr == "" {
+			continue
+		}
+		id, err := uuid.Parse(idStr)
+		if err != nil {
+			continue
+		}
+		user, err := h.service.GetUserWithBlockCheck(ctx, id, requesterID)
+		if err != nil {
+			continue
+		}
+		users = append(users, toUserSummary(user))
+	}
+	return connect.NewResponse(&userv1.GetUserSummariesResponse{Users: users}), nil
 }
 
 // SearchUsers
