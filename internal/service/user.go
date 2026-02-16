@@ -988,10 +988,18 @@ func (s *UserService) GoogleAuth(ctx context.Context, idToken, deviceID, deviceN
 				user.AvatarURL = &claims.Picture
 			}
 
-			if err := s.userRepo.Create(ctx, user); err != nil {
-				return nil, "", "", time.Time{}, false, err
+			// Re-check Google ID before Create to avoid duplicate under race (no DB unique constraint).
+			existingByGoogleID, recheckErr := s.userRepo.GetByGoogleID(ctx, claims.Sub)
+			if recheckErr == nil {
+				user = existingByGoogleID
+			} else if recheckErr != errutil.ErrNotFound {
+				return nil, "", "", time.Time{}, false, recheckErr
+			} else {
+				if err := s.userRepo.Create(ctx, user); err != nil {
+					return nil, "", "", time.Time{}, false, err
+				}
+				isNewUser = true
 			}
-			isNewUser = true
 		}
 	} else if err != nil {
 		return nil, "", "", time.Time{}, false, err
@@ -1112,10 +1120,18 @@ func (s *UserService) GoogleAuthCallback(ctx context.Context, code, redirectURI,
 				user.AvatarURL = &claims.Picture
 			}
 
-			if err := s.userRepo.Create(ctx, user); err != nil {
-				return nil, "", "", time.Time{}, false, err
+			// Re-check Google ID before Create to avoid duplicate under race (no DB unique constraint).
+			existingByGoogleID, recheckErr := s.userRepo.GetByGoogleID(ctx, claims.Sub)
+			if recheckErr == nil {
+				user = existingByGoogleID
+			} else if recheckErr != errutil.ErrNotFound {
+				return nil, "", "", time.Time{}, false, recheckErr
+			} else {
+				if err := s.userRepo.Create(ctx, user); err != nil {
+					return nil, "", "", time.Time{}, false, err
+				}
+				isNewUser = true
 			}
-			isNewUser = true
 		}
 	} else if err != nil {
 		return nil, "", "", time.Time{}, false, err
