@@ -23,4 +23,3 @@ func GenerateNumericOTP(length int) (string, error) {
 	format := fmt.Sprintf("%%0%dd", length)
 	return fmt.Sprintf(format, num.Int64()), nil
 }
-

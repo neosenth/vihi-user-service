@@ -17,9 +17,9 @@ type RateLimitConfig struct {
 }
 
 type KafkaConfig struct {
-	Brokers       []string
-	EmailTopic    string
-	SMSTopic      string
+	Brokers        []string
+	EmailTopic     string
+	SMSTopic       string
 	UserEventTopic string // user events (follow, etc.) for notification and other consumers
 }
 
@@ -222,10 +222,10 @@ func Load() *Config {
 			SMSPasswordChangeTemplate: getEnv("SMS_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_OTP"),
 		},
 		Kafka: KafkaConfig{
-			Brokers:    getEnvSlice("KAFKA_BROKERS", []string{"localhost:9092"}),
-			EmailTopic:      getEnv("KAFKA_EMAIL_TOPIC", "vihi.notification.email.commands.v1"),
-			SMSTopic:        getEnv("KAFKA_SMS_TOPIC", "vihi.notification.sms.commands.v1"),
-			UserEventTopic:  getEnv("KAFKA_USER_EVENT_TOPIC", "vihi.user.events.v1"),
+			Brokers:        getEnvSlice("KAFKA_BROKERS", []string{"localhost:9092"}),
+			EmailTopic:     getEnv("KAFKA_EMAIL_TOPIC", "vihi.notification.email.commands.v1"),
+			SMSTopic:       getEnv("KAFKA_SMS_TOPIC", "vihi.notification.sms.commands.v1"),
+			UserEventTopic: getEnv("KAFKA_USER_EVENT_TOPIC", "vihi.user.events.v1"),
 		},
 		Storage: StorageConfig{
 			Endpoint:  getEnv("S3_ENDPOINT", ""),
@@ -334,11 +334,11 @@ func Load() *Config {
 
 	// Initialize Internal Endpoints (service-to-service only, NOT accessible via gateway)
 	cfg.Service.InternalEndpoints = map[string]bool{
-		"/user.v1.InternalUserService/ValidateToken":       true, // Gateway JWT validation
-		"/user.v1.InternalUserService/GetUser":             true, // Service-to-service user lookup
-		"/user.v1.InternalUserService/GetUsersBatch":      true, // Batch user lookup
+		"/user.v1.InternalUserService/ValidateToken":     true, // Gateway JWT validation
+		"/user.v1.InternalUserService/GetUser":           true, // Service-to-service user lookup
+		"/user.v1.InternalUserService/GetUsersBatch":     true, // Batch user lookup
 		"/user.v1.InternalUserService/GetUserByUsername": true, // Lookup by username
-		"/user.v1.InternalUserService/SearchUsers":        true, // Search users
+		"/user.v1.InternalUserService/SearchUsers":       true, // Search users
 		"/user.v1.InternalUserService/GetFollowing":      true, // Following list (e.g. feed service for following feed)
 	}
 

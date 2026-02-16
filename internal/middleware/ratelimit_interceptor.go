@@ -15,13 +15,13 @@ import (
 // sensitiveEndpoints are endpoints that should fail-closed when rate limiting fails
 // These are security-sensitive endpoints where brute-force protection is critical
 var sensitiveEndpoints = map[string]bool{
-	"/user.v1.UserService/Authenticate":        true,
-	"/user.v1.UserService/SendOTP":             true,
-	"/user.v1.UserService/VerifyOTP":           true,
-	"/user.v1.UserService/Register":            true,
-	"/user.v1.UserService/VerifyRegisterOTP":   true,
-	"/user.v1.UserService/SendPhoneLoginOTP":   true,
-	"/user.v1.UserService/VerifyPhoneLoginOTP": true,
+	"/user.v1.UserService/Authenticate":           true,
+	"/user.v1.UserService/SendOTP":                true,
+	"/user.v1.UserService/VerifyOTP":              true,
+	"/user.v1.UserService/Register":               true,
+	"/user.v1.UserService/VerifyRegisterOTP":      true,
+	"/user.v1.UserService/SendPhoneLoginOTP":      true,
+	"/user.v1.UserService/VerifyPhoneLoginOTP":    true,
 	"/user.v1.UserService/InitiateForgotPassword": true,
 	"/user.v1.UserService/ConfirmForgotPassword":  true,
 }

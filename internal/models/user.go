@@ -61,9 +61,9 @@ type User struct {
 	DeletionScheduledAt *time.Time `db:"deletion_scheduled_at"`
 	DeletionRequestedAt *time.Time `db:"deletion_requested_at"`
 	// Metadata fields
-	Verified        bool  `db:"verified"`
-	FollowerCount   int64 `db:"follower_count"`
-	FollowingCount  int64 `db:"following_count"`
+	Verified       bool  `db:"verified"`
+	FollowerCount  int64 `db:"follower_count"`
+	FollowingCount int64 `db:"following_count"`
 	// Timestamps
 	CreatedAt time.Time `db:"created_at"`
 	UpdatedAt time.Time `db:"updated_at"`
