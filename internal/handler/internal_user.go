@@ -54,12 +54,12 @@ func (h *InternalUserServiceHandler) ValidateToken(
 	}), nil
 }
 
-// GetUser retrieves user details by ID (service-to-service only).
-// No requester context; returns PublicUser for internal callers.
+// GetUser retrieves full user details by ID (service-to-service only).
+// Returns full User (including phone, email, role) for internal callers.
 func (h *InternalUserServiceHandler) GetUser(
 	ctx context.Context,
 	req *connect.Request[userv1.GetUserRequest],
-) (*connect.Response[userv1.GetUserResponse], error) {
+) (*connect.Response[userv1.InternalGetUserResponse], error) {
 	id, err := uuid.Parse(req.Msg.Id)
 	if err != nil {
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"id": "must be a valid UUID"})
@@ -71,21 +71,21 @@ func (h *InternalUserServiceHandler) GetUser(
 		return nil, err
 	}
 
-	return connect.NewResponse(&userv1.GetUserResponse{
-		User: toPublicUser(user),
+	return connect.NewResponse(&userv1.InternalGetUserResponse{
+		User: toProtoUserAdmin(user),
 	}), nil
 }
 
-// GetUsersBatch returns multiple users by IDs (service-to-service only).
+// GetUsersBatch returns full user details for multiple IDs (service-to-service only).
 // Skips invalid IDs and missing users; returns only found users.
 func (h *InternalUserServiceHandler) GetUsersBatch(
 	ctx context.Context,
 	req *connect.Request[userv1.GetUsersBatchRequest],
-) (*connect.Response[userv1.GetUsersBatchResponse], error) {
+) (*connect.Response[userv1.InternalGetUsersBatchResponse], error) {
 	if len(req.Msg.Ids) == 0 {
-		return connect.NewResponse(&userv1.GetUsersBatchResponse{Users: nil}), nil
+		return connect.NewResponse(&userv1.InternalGetUsersBatchResponse{Users: nil}), nil
 	}
-	users := make([]*userv1.PublicUser, 0, len(req.Msg.Ids))
+	users := make([]*userv1.User, 0, len(req.Msg.Ids))
 	for _, idStr := range req.Msg.Ids {
 		if idStr == "" {
 			continue
@@ -98,9 +98,9 @@ func (h *InternalUserServiceHandler) GetUsersBatch(
 		if err != nil {
 			continue
 		}
-		users = append(users, toPublicUser(user))
+		users = append(users, toProtoUserAdmin(user))
 	}
-	return connect.NewResponse(&userv1.GetUsersBatchResponse{Users: users}), nil
+	return connect.NewResponse(&userv1.InternalGetUsersBatchResponse{Users: users}), nil
 }
 
 // GetUserByUsername retrieves user by username (service-to-service only).
