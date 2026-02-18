@@ -1,0 +1,1111 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"vihi-user-service/internal/config"
+	"vihi-user-service/internal/models"
+	"vihi-user-service/internal/repository"
+	"vihi-user-service/pkg/errutil"
+	"vihi-user-service/pkg/google"
+
+	"github.com/google/uuid"
+)
+
+// DefaultTestConfig returns a minimal config for unit tests.
+func DefaultTestConfig() *config.Config {
+	cooldown := 10 * time.Second
+	expiry := 10 * time.Minute
+	return &config.Config{
+		Auth: config.AuthConfig{
+			JWTSecret:          "test-jwt-secret-32-chars-long!!",
+			AccessTokenExpiry:  15 * time.Minute,
+			RefreshTokenExpiry: 7 * 24 * time.Hour,
+		},
+		OTP: config.OTPConfig{
+			Expiry:   expiry,
+			Cooldown: cooldown,
+		},
+		Service: config.ServiceConfig{
+			DefaultPageSize:    10,
+			MaxPageSize:        100,
+			MaxSessionsPerUser: 5,
+		},
+		Password: config.PasswordConfig{
+			MinLength:        8,
+			RequireUppercase: true,
+			RequireLowercase: true,
+			RequireNumber:    true,
+			RequireSpecial:   true,
+		},
+		Media: config.MediaConfig{
+			BucketName: "test-bucket",
+			CDNDomain:  "",
+			AuthSecret: "",
+		},
+	}
+}
+
+// MockOTPPublisher is a no-op OTP publisher for tests.
+type MockOTPPublisher struct{}
+
+func (m *MockOTPPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error {
+	return nil
+}
+func (m *MockOTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
+	return nil
+}
+func (m *MockOTPPublisher) PublishFollowEvent(ctx context.Context, followerID, followingID string) error {
+	return nil
+}
+
+// MockGoogleOAuth is a mock Google OAuth provider for tests (returns error by default).
+type MockGoogleOAuth struct {
+	VerifyIDTokenFunc         func(ctx context.Context, idToken string) (*google.GoogleTokenClaims, error)
+	GetAuthURLFunc             func(redirectURI, state string) string
+	ExchangeCodeAndVerifyFunc  func(ctx context.Context, code, redirectURI string) (*google.GoogleTokenClaims, error)
+}
+
+func (m *MockGoogleOAuth) VerifyIDToken(ctx context.Context, idToken string) (*google.GoogleTokenClaims, error) {
+	if m.VerifyIDTokenFunc != nil {
+		return m.VerifyIDTokenFunc(ctx, idToken)
+	}
+	return nil, errors.New("mock: VerifyIDToken not configured")
+}
+
+func (m *MockGoogleOAuth) GetAuthURL(redirectURI, state string) string {
+	if m.GetAuthURLFunc != nil {
+		return m.GetAuthURLFunc(redirectURI, state)
+	}
+	return "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=" + redirectURI
+}
+
+func (m *MockGoogleOAuth) ExchangeCodeAndVerify(ctx context.Context, code, redirectURI string) (*google.GoogleTokenClaims, error) {
+	if m.ExchangeCodeAndVerifyFunc != nil {
+		return m.ExchangeCodeAndVerifyFunc(ctx, code, redirectURI)
+	}
+	return nil, errors.New("mock: ExchangeCodeAndVerify not configured")
+}
+
+// FakeUserRepo is an in-memory UserRepository for tests.
+type FakeUserRepo struct {
+	mu                                       sync.RWMutex
+	byID                                     map[uuid.UUID]*models.User
+	byEmail, byUsername, byPhone, byGoogleID map[string]*models.User
+}
+
+func NewFakeUserRepo() *FakeUserRepo {
+	return &FakeUserRepo{
+		byID:       make(map[uuid.UUID]*models.User),
+		byEmail:    make(map[string]*models.User),
+		byUsername: make(map[string]*models.User),
+		byPhone:    make(map[string]*models.User),
+		byGoogleID: make(map[string]*models.User),
+	}
+}
+
+func (f *FakeUserRepo) Create(ctx context.Context, user *models.User) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.byID[user.ID] = cloneUser(user)
+	if user.Email != nil {
+		f.byEmail[*user.Email] = f.byID[user.ID]
+	}
+	f.byUsername[user.Username] = f.byID[user.ID]
+	if user.Phone != nil {
+		f.byPhone[*user.Phone] = f.byID[user.ID]
+	}
+	if user.GoogleID != nil {
+		f.byGoogleID[*user.GoogleID] = f.byID[user.ID]
+	}
+	return nil
+}
+
+func cloneUser(u *models.User) *models.User {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	return &cp
+}
+
+func (f *FakeUserRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.User, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	u, ok := f.byID[id]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	return cloneUser(u), nil
+}
+
+func (f *FakeUserRepo) GetByEmail(ctx context.Context, email string) (*models.User, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	u, ok := f.byEmail[email]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	return cloneUser(u), nil
+}
+
+func (f *FakeUserRepo) GetByUsername(ctx context.Context, username string) (*models.User, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	u, ok := f.byUsername[username]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	return cloneUser(u), nil
+}
+
+func (f *FakeUserRepo) GetByPhone(ctx context.Context, phone string) (*models.User, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	u, ok := f.byPhone[phone]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	return cloneUser(u), nil
+}
+
+func (f *FakeUserRepo) GetByGoogleID(ctx context.Context, googleID string) (*models.User, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	u, ok := f.byGoogleID[googleID]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	return cloneUser(u), nil
+}
+
+func (f *FakeUserRepo) Update(ctx context.Context, user *models.User) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.byID[user.ID]; !ok {
+		return errutil.ErrNotFound
+	}
+	old := f.byID[user.ID]
+	if old.Email != nil {
+		delete(f.byEmail, *old.Email)
+	}
+	delete(f.byUsername, old.Username)
+	if old.Phone != nil {
+		delete(f.byPhone, *old.Phone)
+	}
+	if old.GoogleID != nil {
+		delete(f.byGoogleID, *old.GoogleID)
+	}
+	f.byID[user.ID] = cloneUser(user)
+	if user.Email != nil {
+		f.byEmail[*user.Email] = f.byID[user.ID]
+	}
+	f.byUsername[user.Username] = f.byID[user.ID]
+	if user.Phone != nil {
+		f.byPhone[*user.Phone] = f.byID[user.ID]
+	}
+	if user.GoogleID != nil {
+		f.byGoogleID[*user.GoogleID] = f.byID[user.ID]
+	}
+	return nil
+}
+
+func (f *FakeUserRepo) UpdatePassword(ctx context.Context, userID uuid.UUID, passwordHash string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[userID]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	hash := passwordHash
+	u.PasswordHash = &hash
+	return nil
+}
+
+func (f *FakeUserRepo) UpdateRole(ctx context.Context, userID uuid.UUID, role string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[userID]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	u.Role = role
+	return nil
+}
+
+func (f *FakeUserRepo) Delete(ctx context.Context, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[id]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	delete(f.byID, id)
+	if u.Email != nil {
+		delete(f.byEmail, *u.Email)
+	}
+	delete(f.byUsername, u.Username)
+	if u.Phone != nil {
+		delete(f.byPhone, *u.Phone)
+	}
+	if u.GoogleID != nil {
+		delete(f.byGoogleID, *u.GoogleID)
+	}
+	return nil
+}
+
+func (f *FakeUserRepo) List(ctx context.Context, limit, offset int) ([]*models.User, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var list []*models.User
+	for _, u := range f.byID {
+		list = append(list, cloneUser(u))
+	}
+	if offset >= len(list) {
+		return nil, nil
+	}
+	list = list[offset:]
+	if limit < len(list) {
+		list = list[:limit]
+	}
+	return list, nil
+}
+
+func (f *FakeUserRepo) Count(ctx context.Context) (int64, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return int64(len(f.byID)), nil
+}
+
+func (f *FakeUserRepo) Search(ctx context.Context, query string, limit, offset int) ([]*models.User, int64, error) {
+	users, err := f.List(ctx, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	total, _ := f.Count(ctx)
+	return users, total, nil
+}
+
+func (f *FakeUserRepo) SearchImproved(ctx context.Context, query string, limit, offset int) ([]*models.User, int64, error) {
+	return f.Search(ctx, query, limit, offset)
+}
+
+func (f *FakeUserRepo) ExistsEmail(ctx context.Context, email string) (bool, error) {
+	_, err := f.GetByEmail(ctx, email)
+	return err == nil, nil
+}
+
+func (f *FakeUserRepo) ExistsUsername(ctx context.Context, username string) (bool, error) {
+	_, err := f.GetByUsername(ctx, username)
+	return err == nil, nil
+}
+
+func (f *FakeUserRepo) ExistsPhone(ctx context.Context, phone string) (bool, error) {
+	_, err := f.GetByPhone(ctx, phone)
+	return err == nil, nil
+}
+
+func (f *FakeUserRepo) GetByRole(ctx context.Context, role string, limit, offset int) ([]*models.User, int64, error) {
+	f.mu.RLock()
+	var match []*models.User
+	for _, u := range f.byID {
+		if u.Role == role {
+			match = append(match, cloneUser(u))
+		}
+	}
+	f.mu.RUnlock()
+	total := int64(len(match))
+	if offset >= len(match) {
+		return nil, total, nil
+	}
+	match = match[offset:]
+	if limit < len(match) {
+		match = match[:limit]
+	}
+	return match, total, nil
+}
+
+func (f *FakeUserRepo) Ban(ctx context.Context, userID, bannedBy uuid.UUID, reason string, until *time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[userID]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	u.IsBanned = true
+	u.BanReason = &reason
+	u.BannedUntil = until
+	u.BannedBy = &bannedBy
+	t := time.Now()
+	u.BannedAt = &t
+	return nil
+}
+
+func (f *FakeUserRepo) Unban(ctx context.Context, userID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[userID]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	u.IsBanned = false
+	u.BanReason = nil
+	u.BannedUntil = nil
+	u.BannedAt = nil
+	u.BannedBy = nil
+	return nil
+}
+
+func (f *FakeUserRepo) UnlinkGoogle(ctx context.Context, userID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[userID]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	if u.GoogleID != nil {
+		delete(f.byGoogleID, *u.GoogleID)
+		u.GoogleID = nil
+	}
+	return nil
+}
+
+func (f *FakeUserRepo) MarkVerified(ctx context.Context, userID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[userID]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	u.Verified = true
+	return nil
+}
+
+func (f *FakeUserRepo) SetDeletionPending(ctx context.Context, userID uuid.UUID, scheduledAt time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[userID]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	u.DeletionPending = true
+	u.DeletionScheduledAt = &scheduledAt
+	t := time.Now()
+	u.DeletionRequestedAt = &t
+	return nil
+}
+
+func (f *FakeUserRepo) CancelDeletion(ctx context.Context, userID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[userID]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	u.DeletionPending = false
+	u.DeletionScheduledAt = nil
+	u.DeletionRequestedAt = nil
+	return nil
+}
+
+// FakeSessionRepo is an in-memory SessionRepository for tests.
+type FakeSessionRepo struct {
+	mu      sync.RWMutex
+	byID    map[uuid.UUID]*models.Session
+	byToken map[string]*models.Session
+	byUser  map[uuid.UUID][]*models.Session
+}
+
+func NewFakeSessionRepo() *FakeSessionRepo {
+	return &FakeSessionRepo{
+		byID:    make(map[uuid.UUID]*models.Session),
+		byToken: make(map[string]*models.Session),
+		byUser:  make(map[uuid.UUID][]*models.Session),
+	}
+}
+
+func (f *FakeSessionRepo) Create(ctx context.Context, session *models.Session) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := *session
+	f.byID[session.ID] = &s
+	f.byToken[session.Token] = &s
+	f.byToken[session.RefreshToken] = &s
+	f.byUser[session.UserID] = append(f.byUser[session.UserID], &s)
+	return nil
+}
+
+func (f *FakeSessionRepo) GetByToken(ctx context.Context, token string) (*models.Session, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	s, ok := f.byToken[token]
+	if !ok || s.ExpiresAt.Before(time.Now()) {
+		return nil, errutil.ErrNotFound
+	}
+	cp := *s
+	return &cp, nil
+}
+
+func (f *FakeSessionRepo) GetByRefreshToken(ctx context.Context, refreshToken string) (*models.Session, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	s, ok := f.byToken[refreshToken]
+	if !ok || s.ExpiresAt.Before(time.Now()) {
+		return nil, errutil.ErrNotFound
+	}
+	cp := *s
+	return &cp, nil
+}
+
+func (f *FakeSessionRepo) GetByUserID(ctx context.Context, userID uuid.UUID) ([]*models.Session, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	list := f.byUser[userID]
+	out := make([]*models.Session, len(list))
+	for i, s := range list {
+		cp := *s
+		out[i] = &cp
+	}
+	return out, nil
+}
+
+func (f *FakeSessionRepo) CountByUserID(ctx context.Context, userID uuid.UUID) (int, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return len(f.byUser[userID]), nil
+}
+
+func (f *FakeSessionRepo) Delete(ctx context.Context, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.byID[id]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	delete(f.byID, id)
+	delete(f.byToken, s.Token)
+	delete(f.byToken, s.RefreshToken)
+	sl := f.byUser[s.UserID]
+	for i, x := range sl {
+		if x.ID == id {
+			f.byUser[s.UserID] = append(sl[:i], sl[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+
+func (f *FakeSessionRepo) DeleteByRefreshToken(ctx context.Context, refreshToken string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.byToken[refreshToken]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	delete(f.byID, s.ID)
+	delete(f.byToken, s.Token)
+	delete(f.byToken, s.RefreshToken)
+	sl := f.byUser[s.UserID]
+	for i, x := range sl {
+		if x.ID == s.ID {
+			f.byUser[s.UserID] = append(sl[:i], sl[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+
+func (f *FakeSessionRepo) DeleteExpired(ctx context.Context) error { return nil }
+
+func (f *FakeSessionRepo) Update(ctx context.Context, session *models.Session) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.byID[session.ID]; !ok {
+		return errutil.ErrNotFound
+	}
+	delete(f.byToken, f.byID[session.ID].Token)
+	delete(f.byToken, f.byID[session.ID].RefreshToken)
+	s := *session
+	f.byID[session.ID] = &s
+	f.byToken[session.Token] = &s
+	f.byToken[session.RefreshToken] = &s
+	return nil
+}
+
+func (f *FakeSessionRepo) DeleteOldestByUserID(ctx context.Context, userID uuid.UUID, keepCount int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sl := f.byUser[userID]
+	if len(sl) <= keepCount {
+		return nil
+	}
+	toDel := len(sl) - keepCount
+	for i := 0; i < toDel; i++ {
+		s := sl[i]
+		delete(f.byID, s.ID)
+		delete(f.byToken, s.Token)
+		delete(f.byToken, s.RefreshToken)
+	}
+	f.byUser[userID] = sl[toDel:]
+	return nil
+}
+
+func (f *FakeSessionRepo) DeleteAllByUserID(ctx context.Context, userID uuid.UUID, excludeSessionID *uuid.UUID) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sl := f.byUser[userID]
+	var kept []*models.Session
+	var n int64
+	for _, s := range sl {
+		if excludeSessionID != nil && s.ID == *excludeSessionID {
+			kept = append(kept, s)
+			continue
+		}
+		delete(f.byID, s.ID)
+		delete(f.byToken, s.Token)
+		delete(f.byToken, s.RefreshToken)
+		n++
+	}
+	f.byUser[userID] = kept
+	return n, nil
+}
+
+// FakeSessionCache is an in-memory SessionCache for tests.
+type FakeSessionCache struct {
+	mu     sync.RWMutex
+	tokens map[string]struct{}
+}
+
+func NewFakeSessionCache() *FakeSessionCache {
+	return &FakeSessionCache{tokens: make(map[string]struct{})}
+}
+
+func (f *FakeSessionCache) SetAccessToken(ctx context.Context, accessToken string, ttl time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokens[accessToken] = struct{}{}
+	return nil
+}
+
+func (f *FakeSessionCache) ExistsAccessToken(ctx context.Context, accessToken string) (bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	_, ok := f.tokens[accessToken]
+	return ok, nil
+}
+
+func (f *FakeSessionCache) DeleteByAccessToken(ctx context.Context, accessToken string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.tokens, accessToken)
+	return nil
+}
+
+func (f *FakeSessionCache) DeleteByAccessTokens(ctx context.Context, accessTokens []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range accessTokens {
+		delete(f.tokens, t)
+	}
+	return nil
+}
+
+// FakeFollowRepo is an in-memory FollowRepository for tests.
+type FakeFollowRepo struct {
+	mu       sync.RWMutex
+	follows  []*models.Follow
+	userRepo repository.UserRepository
+}
+
+func NewFakeFollowRepo(userRepo repository.UserRepository) *FakeFollowRepo {
+	return &FakeFollowRepo{
+		follows:  nil,
+		userRepo: userRepo,
+	}
+}
+
+func (f *FakeFollowRepo) Create(ctx context.Context, follow *models.Follow) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, x := range f.follows {
+		if x.FollowerID == follow.FollowerID && x.FollowingID == follow.FollowingID {
+			return nil
+		}
+	}
+	f.follows = append(f.follows, &models.Follow{
+		FollowerID:  follow.FollowerID,
+		FollowingID: follow.FollowingID,
+		CreatedAt:   follow.CreatedAt,
+	})
+	return nil
+}
+
+func (f *FakeFollowRepo) Delete(ctx context.Context, followerID, followingID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, x := range f.follows {
+		if x.FollowerID == followerID && x.FollowingID == followingID {
+			f.follows = append(f.follows[:i], f.follows[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+
+func (f *FakeFollowRepo) GetFollowers(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, error) {
+	f.mu.RLock()
+	var ids []uuid.UUID
+	for _, x := range f.follows {
+		if x.FollowingID == userID {
+			ids = append(ids, x.FollowerID)
+		}
+	}
+	f.mu.RUnlock()
+	if offset >= len(ids) {
+		return nil, nil
+	}
+	ids = ids[offset:]
+	if limit < len(ids) {
+		ids = ids[:limit]
+	}
+	var out []*models.User
+	for _, id := range ids {
+		u, err := f.userRepo.GetByID(ctx, id)
+		if err == nil {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
+func (f *FakeFollowRepo) GetFollowing(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, error) {
+	f.mu.RLock()
+	var ids []uuid.UUID
+	for _, x := range f.follows {
+		if x.FollowerID == userID {
+			ids = append(ids, x.FollowingID)
+		}
+	}
+	f.mu.RUnlock()
+	if offset >= len(ids) {
+		return nil, nil
+	}
+	ids = ids[offset:]
+	if limit < len(ids) {
+		ids = ids[:limit]
+	}
+	var out []*models.User
+	for _, id := range ids {
+		u, err := f.userRepo.GetByID(ctx, id)
+		if err == nil {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
+func (f *FakeFollowRepo) IsFollowing(ctx context.Context, followerID, followingID uuid.UUID) (bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	for _, x := range f.follows {
+		if x.FollowerID == followerID && x.FollowingID == followingID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *FakeFollowRepo) CountFollowers(ctx context.Context, userID uuid.UUID) (int64, error) {
+	var n int64
+	f.mu.RLock()
+	for _, x := range f.follows {
+		if x.FollowingID == userID {
+			n++
+		}
+	}
+	f.mu.RUnlock()
+	return n, nil
+}
+
+func (f *FakeFollowRepo) CountFollowing(ctx context.Context, userID uuid.UUID) (int64, error) {
+	var n int64
+	f.mu.RLock()
+	for _, x := range f.follows {
+		if x.FollowerID == userID {
+			n++
+		}
+	}
+	f.mu.RUnlock()
+	return n, nil
+}
+
+// FakeOTPRepo is an in-memory OTPRepository for tests.
+type FakeOTPRepo struct {
+	mu   sync.RWMutex
+	byID map[uuid.UUID]*models.OTP
+	list []*models.OTP
+}
+
+func NewFakeOTPRepo() *FakeOTPRepo {
+	return &FakeOTPRepo{
+		byID: make(map[uuid.UUID]*models.OTP),
+		list: nil,
+	}
+}
+
+func (f *FakeOTPRepo) Create(ctx context.Context, otp *models.OTP) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o := *otp
+	f.byID[otp.ID] = &o
+	f.list = append(f.list, &o)
+	return nil
+}
+
+func (f *FakeOTPRepo) CreateAndInvalidatePrevious(ctx context.Context, otp *models.OTP) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.list) - 1; i >= 0; i-- {
+		o := f.list[i]
+		if o.UserID == otp.UserID && o.Type == otp.Type && o.VerifiedAt == nil {
+			delete(f.byID, o.ID)
+			f.list = append(f.list[:i], f.list[i+1:]...)
+		}
+	}
+	o := *otp
+	f.byID[otp.ID] = &o
+	f.list = append(f.list, &o)
+	return nil
+}
+
+func (f *FakeOTPRepo) GetByCode(ctx context.Context, userID uuid.UUID, code, otpType string) (*models.OTP, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	for i := len(f.list) - 1; i >= 0; i-- {
+		o := f.list[i]
+		if o.UserID == userID && o.Code == code && o.Type == otpType && o.ExpiresAt.After(time.Now()) {
+			cp := *o
+			return &cp, nil
+		}
+	}
+	return nil, errutil.ErrNotFound
+}
+
+func (f *FakeOTPRepo) GetLatestByUserAndType(ctx context.Context, userID uuid.UUID, otpType string) (*models.OTP, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	for i := len(f.list) - 1; i >= 0; i-- {
+		o := f.list[i]
+		if o.UserID == userID && o.Type == otpType {
+			cp := *o
+			return &cp, nil
+		}
+	}
+	return nil, errutil.ErrNotFound
+}
+
+func (f *FakeOTPRepo) GetRecentByUserAndType(ctx context.Context, userID uuid.UUID, otpType string, within time.Duration) ([]*models.OTP, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	cutoff := time.Now().Add(-within)
+	var out []*models.OTP
+	for _, o := range f.list {
+		if o.UserID == userID && o.Type == otpType && o.CreatedAt.After(cutoff) {
+			cp := *o
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (f *FakeOTPRepo) InvalidatePreviousOTPs(ctx context.Context, userID uuid.UUID, otpType string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.list) - 1; i >= 0; i-- {
+		o := f.list[i]
+		if o.UserID == userID && o.Type == otpType && o.VerifiedAt == nil {
+			delete(f.byID, o.ID)
+			f.list = append(f.list[:i], f.list[i+1:]...)
+		}
+	}
+	return nil
+}
+
+func (f *FakeOTPRepo) IncrementAttempts(ctx context.Context, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.byID[id]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	o.Attempts++
+	return nil
+}
+
+func (f *FakeOTPRepo) UpdateLastSentAt(ctx context.Context, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.byID[id]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	o.LastSentAt = time.Now()
+	return nil
+}
+
+func (f *FakeOTPRepo) Verify(ctx context.Context, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.byID[id]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	t := time.Now()
+	o.VerifiedAt = &t
+	return nil
+}
+
+func (f *FakeOTPRepo) DeleteExpired(ctx context.Context) error { return nil }
+
+func (f *FakeOTPRepo) CountRecentByUserAndType(ctx context.Context, userID uuid.UUID, otpType string, within time.Duration) (int, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	cutoff := time.Now().Add(-within)
+	var n int
+	for _, o := range f.list {
+		if o.UserID == userID && o.Type == otpType && o.CreatedAt.After(cutoff) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// FakePhoneOTPRepo is an in-memory PhoneOTPRepository for tests.
+type FakePhoneOTPRepo struct {
+	mu      sync.RWMutex
+	byID    map[uuid.UUID]*models.PhoneLoginOTP
+	byPhone map[string][]*models.PhoneLoginOTP
+}
+
+func NewFakePhoneOTPRepo() *FakePhoneOTPRepo {
+	return &FakePhoneOTPRepo{
+		byID:    make(map[uuid.UUID]*models.PhoneLoginOTP),
+		byPhone: make(map[string][]*models.PhoneLoginOTP),
+	}
+}
+
+func (f *FakePhoneOTPRepo) Create(ctx context.Context, otp *models.PhoneLoginOTP) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o := *otp
+	f.byID[otp.ID] = &o
+	f.byPhone[otp.Phone] = append(f.byPhone[otp.Phone], &o)
+	return nil
+}
+
+func (f *FakePhoneOTPRepo) CreateAndInvalidatePrevious(ctx context.Context, otp *models.PhoneLoginOTP) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.byPhone[otp.Phone] = nil
+	for id := range f.byID {
+		o := f.byID[id]
+		if o.Phone == otp.Phone {
+			delete(f.byID, id)
+		}
+	}
+	o := *otp
+	f.byID[otp.ID] = &o
+	f.byPhone[otp.Phone] = append(f.byPhone[otp.Phone], &o)
+	return nil
+}
+
+func (f *FakePhoneOTPRepo) GetByPhoneAndCode(ctx context.Context, phone, code string) (*models.PhoneLoginOTP, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	list := f.byPhone[phone]
+	for i := len(list) - 1; i >= 0; i-- {
+		if list[i].Code == code && list[i].ExpiresAt.After(time.Now()) {
+			cp := *list[i]
+			return &cp, nil
+		}
+	}
+	return nil, errutil.ErrNotFound
+}
+
+func (f *FakePhoneOTPRepo) GetLatestByPhone(ctx context.Context, phone string) (*models.PhoneLoginOTP, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	list := f.byPhone[phone]
+	if len(list) == 0 {
+		return nil, errutil.ErrNotFound
+	}
+	o := list[len(list)-1]
+	cp := *o
+	return &cp, nil
+}
+
+func (f *FakePhoneOTPRepo) GetRecentByPhone(ctx context.Context, phone string, within time.Duration) ([]*models.PhoneLoginOTP, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	cutoff := time.Now().Add(-within)
+	var out []*models.PhoneLoginOTP
+	for _, o := range f.byPhone[phone] {
+		if o.CreatedAt.After(cutoff) {
+			cp := *o
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (f *FakePhoneOTPRepo) CountRecentByPhone(ctx context.Context, phone string, within time.Duration) (int64, error) {
+	list, _ := f.GetRecentByPhone(ctx, phone, within)
+	return int64(len(list)), nil
+}
+
+func (f *FakePhoneOTPRepo) IncrementAttempts(ctx context.Context, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.byID[id]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	o.Attempts++
+	return nil
+}
+
+func (f *FakePhoneOTPRepo) Verify(ctx context.Context, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.byID[id]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	t := time.Now()
+	o.VerifiedAt = &t
+	return nil
+}
+
+func (f *FakePhoneOTPRepo) UpdateLastSentAt(ctx context.Context, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.byID[id]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	o.LastSentAt = time.Now()
+	return nil
+}
+
+func (f *FakePhoneOTPRepo) DeleteExpired(ctx context.Context) error { return nil }
+
+func (f *FakePhoneOTPRepo) DeleteByPhone(ctx context.Context, phone string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, o := range f.byPhone[phone] {
+		delete(f.byID, o.ID)
+	}
+	delete(f.byPhone, phone)
+	return nil
+}
+
+// FakeBlockRepo is an in-memory BlockRepository for tests.
+type FakeBlockRepo struct {
+	mu       sync.RWMutex
+	pairs    map[string]struct{}
+	blocker  map[uuid.UUID][]uuid.UUID
+	userRepo repository.UserRepository
+}
+
+func NewFakeBlockRepo(userRepo repository.UserRepository) *FakeBlockRepo {
+	return &FakeBlockRepo{
+		pairs:    make(map[string]struct{}),
+		blocker:  make(map[uuid.UUID][]uuid.UUID),
+		userRepo: userRepo,
+	}
+}
+
+func (f *FakeBlockRepo) Create(ctx context.Context, blockerID, blockedID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pairs[blockerID.String()+","+blockedID.String()] = struct{}{}
+	f.blocker[blockerID] = append(f.blocker[blockerID], blockedID)
+	return nil
+}
+
+func (f *FakeBlockRepo) Delete(ctx context.Context, blockerID, blockedID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := blockerID.String() + "," + blockedID.String()
+	if _, ok := f.pairs[k]; !ok {
+		return errutil.ErrNotFound
+	}
+	delete(f.pairs, k)
+	sl := f.blocker[blockerID]
+	for i, id := range sl {
+		if id == blockedID {
+			f.blocker[blockerID] = append(sl[:i], sl[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+
+func (f *FakeBlockRepo) IsBlocked(ctx context.Context, blockerID, blockedID uuid.UUID) (bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	_, ok := f.pairs[blockerID.String()+","+blockedID.String()]
+	return ok, nil
+}
+
+func (f *FakeBlockRepo) IsBlockedEither(ctx context.Context, userID1, userID2 uuid.UUID) (bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	_, a := f.pairs[userID1.String()+","+userID2.String()]
+	_, b := f.pairs[userID2.String()+","+userID1.String()]
+	return a || b, nil
+}
+
+func (f *FakeBlockRepo) GetBlockedUserIDs(ctx context.Context, userID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	out := make(map[uuid.UUID]bool)
+	for _, tid := range targetIDs {
+		_, ok1 := f.pairs[userID.String()+","+tid.String()]
+		_, ok2 := f.pairs[tid.String()+","+userID.String()]
+		if ok1 || ok2 {
+			out[tid] = true
+		}
+	}
+	return out, nil
+}
+
+func (f *FakeBlockRepo) GetBlockedUsers(ctx context.Context, blockerID uuid.UUID, limit, offset int) ([]*models.User, error) {
+	f.mu.RLock()
+	blockedIDs := append([]uuid.UUID(nil), f.blocker[blockerID]...)
+	f.mu.RUnlock()
+	if offset >= len(blockedIDs) {
+		return nil, nil
+	}
+	blockedIDs = blockedIDs[offset:]
+	if limit < len(blockedIDs) {
+		blockedIDs = blockedIDs[:limit]
+	}
+	var out []*models.User
+	for _, id := range blockedIDs {
+		u, err := f.userRepo.GetByID(ctx, id)
+		if err == nil {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
+func (f *FakeBlockRepo) CountBlocked(ctx context.Context, blockerID uuid.UUID) (int64, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return int64(len(f.blocker[blockerID])), nil
+}

@@ -1,0 +1,200 @@
+package handler
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
+
+	"vihi-user-service/internal/config"
+	"vihi-user-service/internal/middleware"
+	"vihi-user-service/internal/models"
+	"vihi-user-service/internal/service"
+	"vihi-user-service/pkg/auth"
+)
+
+func TestUserHandler_GetUser_InvalidUUID(t *testing.T) {
+	h := mustNewUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.GetUserRequest{Id: "not-a-uuid"})
+	resp, err := h.GetUser(ctx, req)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+func TestUserHandler_GetUser_NotFound(t *testing.T) {
+	h := mustNewUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.GetUserRequest{Id: uuid.New().String()})
+	resp, err := h.GetUser(ctx, req)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
+func TestUserHandler_GetUser_Success(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	ctx := context.Background()
+	u := &models.User{
+		ID: uuid.New(), Username: "bob", Email: strPtr("bob@example.com"),
+		Role: models.RoleUser, Verified: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	require.NoError(t, userRepo.Create(ctx, u))
+	req := connect.NewRequest(&userv1.GetUserRequest{Id: u.ID.String()})
+	resp, err := h.GetUser(ctx, req)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, u.ID.String(), resp.Msg.User.Id)
+	assert.Equal(t, "bob", resp.Msg.User.Username)
+}
+
+func TestUserHandler_GetMe_NoAuth(t *testing.T) {
+	h := mustNewUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.GetMeRequest{})
+	resp, err := h.GetMe(ctx, req)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+func TestUserHandler_GetMe_Success(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	userID := uuid.New()
+	ctx := middleware.SetUserContext(context.Background(), userID.String(), models.RoleUser)
+	u := &models.User{
+		ID: userID, Username: "me", Email: strPtr("me@example.com"),
+		Role: models.RoleUser, Verified: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	require.NoError(t, userRepo.Create(ctx, u))
+	req := connect.NewRequest(&userv1.GetMeRequest{})
+	resp, err := h.GetMe(ctx, req)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, userID.String(), resp.Msg.User.Id)
+}
+
+func TestUserHandler_GetUserByUsername_EmptyUsername(t *testing.T) {
+	h := mustNewUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.GetUserByUsernameRequest{})
+	resp, err := h.GetUserByUsername(ctx, req)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+func TestUserHandler_CheckUsernameAvailability_Success(t *testing.T) {
+	h := mustNewUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.CheckUsernameAvailabilityRequest{Username: "availableuser99"})
+	resp, err := h.CheckUsernameAvailability(ctx, req)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.True(t, resp.Msg.Available)
+}
+
+func TestUserHandler_SearchUsers_EmptyQuery(t *testing.T) {
+	h := mustNewUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.SearchUsersRequest{Query: ""})
+	resp, err := h.SearchUsers(ctx, req)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+func TestInternalUserServiceHandler_ValidateToken_Invalid(t *testing.T) {
+	ih := mustNewInternalUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.ValidateTokenRequest{Token: "invalid"})
+	resp, err := ih.ValidateToken(ctx, req)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.False(t, resp.Msg.Valid)
+}
+
+func TestInternalUserServiceHandler_GetUser_InvalidUUID(t *testing.T) {
+	ih := mustNewInternalUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.GetUserRequest{Id: "bad"})
+	resp, err := ih.GetUser(ctx, req)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+func TestInternalUserServiceHandler_GetUsersBatch_Empty(t *testing.T) {
+	ih := mustNewInternalUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.GetUsersBatchRequest{})
+	resp, err := ih.GetUsersBatch(ctx, req)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Nil(t, resp.Msg.Users)
+}
+
+func TestInternalUserServiceHandler_GetUserByUsername_Empty(t *testing.T) {
+	ih := mustNewInternalUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.GetUserByUsernameRequest{})
+	resp, err := ih.GetUserByUsername(ctx, req)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
+func TestInternalUserServiceHandler_SearchUsers_EmptyQuery(t *testing.T) {
+	ih := mustNewInternalUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.SearchUsersRequest{})
+	resp, err := ih.SearchUsers(ctx, req)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
+func mustNewUserHandler(t *testing.T) *UserHandler {
+	h, _ := mustNewUserHandlerWithFakes(t)
+	return h
+}
+
+// mustNewUserHandlerWithFakes returns the handler and the fake user repo for seeding data.
+func mustNewUserHandlerWithFakes(t *testing.T) (*UserHandler, *service.FakeUserRepo) {
+	t.Helper()
+	cfg := service.DefaultTestConfig()
+	svc, userRepo := mustNewUserServiceForHandlerWithFakes(t, cfg)
+	return NewUserHandler(svc, cfg), userRepo
+}
+
+func mustNewInternalUserHandler(t *testing.T) *InternalUserServiceHandler {
+	t.Helper()
+	cfg := service.DefaultTestConfig()
+	svc, _ := mustNewUserServiceForHandlerWithFakes(t, cfg)
+	return NewInternalUserServiceHandler(svc, cfg)
+}
+
+func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*service.UserService, *service.FakeUserRepo) {
+	t.Helper()
+	userRepo := service.NewFakeUserRepo()
+	sessionRepo := service.NewFakeSessionRepo()
+	sessionCache := service.NewFakeSessionCache()
+	followRepo := service.NewFakeFollowRepo(userRepo)
+	otpRepo := service.NewFakeOTPRepo()
+	phoneOTPRepo := service.NewFakePhoneOTPRepo()
+	blockRepo := service.NewFakeBlockRepo(userRepo)
+	jwtManager := auth.NewJWTManager("test-jwt-secret-32-chars-long!!", 15*time.Minute, 7*24*time.Hour)
+	s3Client := s3.New(s3.Options{Region: "us-east-1"})
+	svc := service.NewUserService(
+		userRepo, sessionRepo, sessionCache, followRepo, otpRepo, phoneOTPRepo, blockRepo,
+		jwtManager, &service.MockGoogleOAuth{}, &service.MockOTPPublisher{}, s3Client, cfg,
+	)
+	return svc, userRepo
+}
+
+func strPtr(s string) *string { return &s }

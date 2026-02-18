@@ -13,7 +13,6 @@ import (
 	"vihi-user-service/pkg/auth"
 	"vihi-user-service/pkg/errutil"
 	"vihi-user-service/pkg/google"
-	kafkapkg "vihi-user-service/pkg/kafka"
 	"vihi-user-service/pkg/otp"
 	"vihi-user-service/pkg/password"
 	usernamepkg "vihi-user-service/pkg/username"
@@ -22,6 +21,20 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 )
+
+// OTPPublisher is the interface for publishing OTP and user events (allows mocking in tests).
+type OTPPublisher interface {
+	PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error
+	PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error
+	PublishFollowEvent(ctx context.Context, followerID, followingID string) error
+}
+
+// GoogleOAuthProvider is the interface for Google OAuth (allows mocking in tests).
+type GoogleOAuthProvider interface {
+	VerifyIDToken(ctx context.Context, idToken string) (*google.GoogleTokenClaims, error)
+	GetAuthURL(redirectURI, state string) string
+	ExchangeCodeAndVerify(ctx context.Context, code, redirectURI string) (*google.GoogleTokenClaims, error)
+}
 
 // getPasswordValidationConfig returns password validation config from service config
 func (s *UserService) getPasswordValidationConfig() *password.ValidationConfig {
@@ -43,8 +56,8 @@ type UserService struct {
 	phoneOTPRepo   repository.PhoneOTPRepository
 	blockRepo      repository.BlockRepository
 	jwtManager     *auth.JWTManager
-	googleOAuth    *google.GoogleOAuth
-	kafkaPublisher *kafkapkg.OTPPublisher
+	googleOAuth    GoogleOAuthProvider
+	kafkaPublisher OTPPublisher
 	config         *config.Config
 	s3Client       *s3.Client
 	presignClient  *s3.PresignClient
@@ -59,8 +72,8 @@ func NewUserService(
 	phoneOTPRepo repository.PhoneOTPRepository,
 	blockRepo repository.BlockRepository,
 	jwtManager *auth.JWTManager,
-	googleOAuth *google.GoogleOAuth,
-	kafkaPublisher *kafkapkg.OTPPublisher,
+	googleOAuth GoogleOAuthProvider,
+	kafkaPublisher OTPPublisher,
 	s3Client *s3.Client,
 	cfg *config.Config,
 ) *UserService {
