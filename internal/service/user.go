@@ -26,7 +26,7 @@ import (
 type OTPPublisher interface {
 	PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error
 	PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error
-	PublishFollowEvent(ctx context.Context, followerID, followingID string) error
+	PublishFollowEvent(ctx context.Context, followerID, followingID string, followerCount int64) error
 }
 
 // GoogleOAuthProvider is the interface for Google OAuth (allows mocking in tests).
@@ -643,7 +643,8 @@ func (s *UserService) FollowUser(ctx context.Context, followerID, followingID uu
 		return err
 	}
 	if s.kafkaPublisher != nil {
-		_ = s.kafkaPublisher.PublishFollowEvent(ctx, followerID.String(), followingID.String())
+		followerCount, _ := s.followRepo.CountFollowers(ctx, followingID)
+		_ = s.kafkaPublisher.PublishFollowEvent(ctx, followerID.String(), followingID.String(), followerCount)
 	}
 	return nil
 }

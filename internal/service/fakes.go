@@ -58,15 +58,15 @@ func (m *MockOTPPublisher) PublishEmailOTP(ctx context.Context, email, userName,
 func (m *MockOTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
 	return nil
 }
-func (m *MockOTPPublisher) PublishFollowEvent(ctx context.Context, followerID, followingID string) error {
+func (m *MockOTPPublisher) PublishFollowEvent(ctx context.Context, followerID, followingID string, followerCount int64) error {
 	return nil
 }
 
 // MockGoogleOAuth is a mock Google OAuth provider for tests (returns error by default).
 type MockGoogleOAuth struct {
 	VerifyIDTokenFunc         func(ctx context.Context, idToken string) (*google.GoogleTokenClaims, error)
-	GetAuthURLFunc             func(redirectURI, state string) string
-	ExchangeCodeAndVerifyFunc  func(ctx context.Context, code, redirectURI string) (*google.GoogleTokenClaims, error)
+	GetAuthURLFunc            func(redirectURI, state string) string
+	ExchangeCodeAndVerifyFunc func(ctx context.Context, code, redirectURI string) (*google.GoogleTokenClaims, error)
 }
 
 func (m *MockGoogleOAuth) VerifyIDToken(ctx context.Context, idToken string) (*google.GoogleTokenClaims, error) {
