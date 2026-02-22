@@ -58,7 +58,12 @@ func (m *MockOTPPublisher) PublishEmailOTP(ctx context.Context, email, userName,
 func (m *MockOTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
 	return nil
 }
-func (m *MockOTPPublisher) PublishFollowEvent(ctx context.Context, followerID, followingID string, followerCount int64) error {
+func (m *MockOTPPublisher) PublishFollowEvent(
+	ctx context.Context,
+	followerID, followingID string,
+	followerCount int64,
+	followerDisplayName, followerUsername, followerAvatarURL string,
+) error {
 	return nil
 }
 

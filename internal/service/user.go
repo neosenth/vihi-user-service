@@ -26,7 +26,12 @@ import (
 type OTPPublisher interface {
 	PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error
 	PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error
-	PublishFollowEvent(ctx context.Context, followerID, followingID string, followerCount int64) error
+	PublishFollowEvent(
+		ctx context.Context,
+		followerID, followingID string,
+		followerCount int64,
+		followerDisplayName, followerUsername, followerAvatarURL string,
+	) error
 }
 
 // GoogleOAuthProvider is the interface for Google OAuth (allows mocking in tests).
@@ -644,7 +649,36 @@ func (s *UserService) FollowUser(ctx context.Context, followerID, followingID uu
 	}
 	if s.kafkaPublisher != nil {
 		followerCount, _ := s.followRepo.CountFollowers(ctx, followingID)
-		_ = s.kafkaPublisher.PublishFollowEvent(ctx, followerID.String(), followingID.String(), followerCount)
+		followerDisplayName := ""
+		followerUsername := ""
+		followerAvatarURL := ""
+		if follower, getErr := s.userRepo.GetByID(ctx, followerID); getErr == nil && follower != nil {
+			firstName := ""
+			lastName := ""
+			if follower.FirstName != nil {
+				firstName = strings.TrimSpace(*follower.FirstName)
+			}
+			if follower.LastName != nil {
+				lastName = strings.TrimSpace(*follower.LastName)
+			}
+			followerDisplayName = strings.TrimSpace(firstName + " " + lastName)
+			followerUsername = strings.TrimSpace(follower.Username)
+			if followerDisplayName == "" {
+				followerDisplayName = followerUsername
+			}
+			if follower.AvatarURL != nil {
+				followerAvatarURL = strings.TrimSpace(*follower.AvatarURL)
+			}
+		}
+		_ = s.kafkaPublisher.PublishFollowEvent(
+			ctx,
+			followerID.String(),
+			followingID.String(),
+			followerCount,
+			followerDisplayName,
+			followerUsername,
+			followerAvatarURL,
+		)
 	}
 	return nil
 }

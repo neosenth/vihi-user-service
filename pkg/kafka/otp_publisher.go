@@ -67,22 +67,33 @@ type CloudEventEnvelope struct {
 
 // UserFollowEventData is the payload inside CloudEvent data for follow events
 type UserFollowEventData struct {
-	FollowerID    string `json:"follower_id"`
-	FollowingID   string `json:"following_id"`
-	Timestamp     int64  `json:"timestamp"`
-	FollowerCount int64  `json:"follower_count,omitempty"`
+	FollowerID          string `json:"follower_id"`
+	FollowingID         string `json:"following_id"`
+	FollowerDisplayName string `json:"follower_display_name,omitempty"`
+	FollowerUsername    string `json:"follower_username,omitempty"`
+	FollowerAvatarURL   string `json:"follower_avatar_url,omitempty"`
+	Timestamp           int64  `json:"timestamp"`
+	FollowerCount       int64  `json:"follower_count,omitempty"`
 }
 
 // PublishFollowEvent publishes a follow event to user.events as CloudEvents (notification service consumes by type)
-func (p *OTPPublisher) PublishFollowEvent(ctx context.Context, followerID, followingID string, followerCount int64) error {
+func (p *OTPPublisher) PublishFollowEvent(
+	ctx context.Context,
+	followerID, followingID string,
+	followerCount int64,
+	followerDisplayName, followerUsername, followerAvatarURL string,
+) error {
 	if p.userEventTopic == "" {
 		return nil
 	}
 	data := UserFollowEventData{
-		FollowerID:    followerID,
-		FollowingID:   followingID,
-		Timestamp:     time.Now().Unix(),
-		FollowerCount: followerCount,
+		FollowerID:          followerID,
+		FollowingID:         followingID,
+		FollowerDisplayName: followerDisplayName,
+		FollowerUsername:    followerUsername,
+		FollowerAvatarURL:   followerAvatarURL,
+		Timestamp:           time.Now().Unix(),
+		FollowerCount:       followerCount,
 	}
 	dataBytes, err := json.Marshal(data)
 	if err != nil {
