@@ -27,7 +27,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o /app/bin/vihi-user-ser
 FROM migrate/migrate:v4.19.1 AS migrate
 
 # Final stage
-FROM cr.xsenth.com/library/alpine:3.23
+FROM alpine:3.23
 
 # Install ca-certificates for HTTPS requests
 RUN apk --no-cache add ca-certificates tzdata
