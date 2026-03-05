@@ -1,13 +1,14 @@
-package kafka
+package nats
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/segmentio/kafka-go"
+	"github.com/nats-io/nats.go"
 )
 
 type EmailOTPConfig struct {
@@ -22,28 +23,42 @@ type SMSOTPConfig struct {
 }
 
 type OTPPublisher struct {
-	writer         *kafka.Writer
-	emailTopic     string
-	smsTopic       string
-	userEventTopic string
+	nc             *nats.Conn
+	js             nats.JetStreamContext
+	emailSubject     string
+	smsSubject       string
+	userEventSubject string
 	emailConfig    *EmailOTPConfig
 	smsConfig      *SMSOTPConfig
 }
 
-func NewOTPPublisher(brokers []string, emailTopic, smsTopic, userEventTopic string, emailConfig *EmailOTPConfig, smsConfig *SMSOTPConfig) (*OTPPublisher, error) {
-	if len(brokers) == 0 {
-		return nil, fmt.Errorf("no brokers provided")
+func NewOTPPublisher(servers []string, authToken, emailSubject, smsSubject, userEventSubject string, emailConfig *EmailOTPConfig, smsConfig *SMSOTPConfig) (*OTPPublisher, error) {
+	if len(servers) == 0 {
+		return nil, fmt.Errorf("no NATS server URL provided")
+	}
+	natsServers := strings.Join(servers, ",")
+	if natsServers == "" {
+		return nil, fmt.Errorf("NATS server URL is empty")
+	}
+	if strings.TrimSpace(authToken) == "" {
+		return nil, fmt.Errorf("NATS auth token is empty")
 	}
 
-	writer := &kafka.Writer{
-		Addr:     kafka.TCP(brokers...),
-		Balancer: &kafka.LeastBytes{},
+	nc, err := nats.Connect(natsServers, nats.Token(authToken), nats.Name("vihi-user-service-otp-publisher"))
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to NATS: %w", err)
+	}
+	js, err := nc.JetStream()
+	if err != nil {
+		nc.Close()
+		return nil, fmt.Errorf("failed to create JetStream context: %w", err)
 	}
 	return &OTPPublisher{
-		writer:         writer,
-		emailTopic:     emailTopic,
-		smsTopic:       smsTopic,
-		userEventTopic: userEventTopic,
+		nc:             nc,
+		js:             js,
+		emailSubject:     emailSubject,
+		smsSubject:       smsSubject,
+		userEventSubject: userEventSubject,
 		emailConfig:    emailConfig,
 		smsConfig:      smsConfig,
 	}, nil
@@ -83,7 +98,7 @@ func (p *OTPPublisher) PublishFollowEvent(
 	followerCount int64,
 	followerDisplayName, followerUsername, followerAvatarURL string,
 ) error {
-	if p.userEventTopic == "" {
+	if p.userEventSubject == "" {
 		return nil
 	}
 	data := UserFollowEventData{
@@ -111,18 +126,21 @@ func (p *OTPPublisher) PublishFollowEvent(
 	if err != nil {
 		return fmt.Errorf("marshal CloudEvent: %w", err)
 	}
-	msg := kafka.Message{
-		Topic: p.userEventTopic,
-		Key:   []byte(followingID),
-		Value: value,
+	msg := &nats.Msg{
+		Subject: p.userEventSubject,
+		Data:    value,
+		Header: nats.Header{
+			"X-Message-Key": []string{followingID},
+			"Nats-Msg-Id":   []string{ce.ID},
+		},
 	}
-	if err := p.writer.WriteMessages(ctx, msg); err != nil {
+	if _, err := p.js.PublishMsg(msg, nats.Context(ctx)); err != nil {
 		return fmt.Errorf("publish user event: %w", err)
 	}
 	return nil
 }
 
-// ensureTopics checks if topics exist and creates only the missing ones
+// Subject publishing uses pre-provisioned JetStream stream mappings.
 
 // SMSOTPMessage represents the SMS OTP message format
 type SMSOTPMessage struct {
@@ -159,7 +177,7 @@ type EmailData struct {
 	ExpiryMinutes int    `json:"expiryMinutes"`
 }
 
-// PublishSMSOTP publishes an SMS OTP message to Kafka
+// PublishSMSOTP publishes an SMS OTP message to NATS.
 func (p *OTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
 	message := SMSOTPMessage{
 		Type:         "sms",
@@ -192,20 +210,23 @@ func (p *OTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateNa
 		return fmt.Errorf("failed to marshal CloudEvent: %w", err)
 	}
 
-	msg := kafka.Message{
-		Topic: p.smsTopic,
-		Key:   []byte(phone),
-		Value: ceBytes,
+	msg := &nats.Msg{
+		Subject: p.smsSubject,
+		Data:    ceBytes,
+		Header: nats.Header{
+			"X-Message-Key": []string{phone},
+			"Nats-Msg-Id":   []string{message.MessageID},
+		},
 	}
 
-	if err := p.writer.WriteMessages(ctx, msg); err != nil {
+	if _, err := p.js.PublishMsg(msg, nats.Context(ctx)); err != nil {
 		return fmt.Errorf("failed to publish SMS OTP message: %w", err)
 	}
 
 	return nil
 }
 
-// PublishEmailOTP publishes an Email OTP message to Kafka
+// PublishEmailOTP publishes an Email OTP message to NATS.
 func (p *OTPPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error {
 	message := EmailOTPMessage{
 		Type:         "email",
@@ -243,36 +264,38 @@ func (p *OTPPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp
 		return fmt.Errorf("failed to marshal CloudEvent: %w", err)
 	}
 
-	msg := kafka.Message{
-		Topic: p.emailTopic,
-		Key:   []byte(email),
-		Value: ceBytes,
+	msg := &nats.Msg{
+		Subject: p.emailSubject,
+		Data:    ceBytes,
+		Header: nats.Header{
+			"X-Message-Key": []string{email},
+			"Nats-Msg-Id":   []string{message.MessageID},
+		},
 	}
 
-	if err := p.writer.WriteMessages(ctx, msg); err != nil {
+	if _, err := p.js.PublishMsg(msg, nats.Context(ctx)); err != nil {
 		return fmt.Errorf("failed to publish email OTP message: %w", err)
 	}
 
 	return nil
 }
 
-// Ping checks if Kafka brokers are reachable
+// Ping checks if NATS servers are reachable
 func (p *OTPPublisher) Ping(ctx context.Context) error {
-	conn, err := kafka.DialContext(ctx, "tcp", p.writer.Addr.String())
-	if err != nil {
-		return fmt.Errorf("failed to connect to Kafka: %w", err)
+	if p == nil || p.nc == nil {
+		return fmt.Errorf("NATS connection not initialized")
 	}
-	defer conn.Close()
-
-	_, err = conn.Brokers()
-	if err != nil {
-		return fmt.Errorf("failed to get Kafka brokers: %w", err)
+	if err := p.nc.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("failed to flush NATS connection: %w", err)
 	}
-
 	return nil
 }
 
-// Close closes the Kafka writer
+// Close closes the NATS connection
 func (p *OTPPublisher) Close() error {
-	return p.writer.Close()
+	if p == nil || p.nc == nil {
+		return nil
+	}
+	p.nc.Close()
+	return nil
 }

@@ -62,7 +62,7 @@ type UserService struct {
 	blockRepo      repository.BlockRepository
 	jwtManager     *auth.JWTManager
 	googleOAuth    GoogleOAuthProvider
-	kafkaPublisher OTPPublisher
+	natsPublisher  OTPPublisher
 	config         *config.Config
 	s3Client       *s3.Client
 	presignClient  *s3.PresignClient
@@ -78,7 +78,7 @@ func NewUserService(
 	blockRepo repository.BlockRepository,
 	jwtManager *auth.JWTManager,
 	googleOAuth GoogleOAuthProvider,
-	kafkaPublisher OTPPublisher,
+	natsPublisher OTPPublisher,
 	s3Client *s3.Client,
 	cfg *config.Config,
 ) *UserService {
@@ -92,7 +92,7 @@ func NewUserService(
 		blockRepo:      blockRepo,
 		jwtManager:     jwtManager,
 		googleOAuth:    googleOAuth,
-		kafkaPublisher: kafkaPublisher,
+		natsPublisher:  natsPublisher,
 		s3Client:       s3Client,
 		presignClient:  s3.NewPresignClient(s3Client),
 		config:         cfg,
@@ -193,7 +193,7 @@ func (s *UserService) ResendRegisterOTP(ctx context.Context, email string) (bool
 		if user.Email == nil {
 			return false, "", 0, errutil.NewInternalError(ctx, "unable to send OTP to this account")
 		}
-		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, existingOTP.Code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
+		if err := s.natsPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, existingOTP.Code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
 			return false, "", 0, err
 		}
 
@@ -241,7 +241,7 @@ func (s *UserService) ResendRegisterOTP(ctx context.Context, email string) (bool
 	if user.Email == nil {
 		return false, "", 0, errutil.NewInternalError(ctx, "unable to send OTP to this account")
 	}
-	if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
+	if err := s.natsPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
 		return false, "", 0, err
 	}
 
@@ -552,7 +552,7 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 		return "", err
 	}
 
-	// Publish to Kafka based on channel
+	// Publish to NATS based on channel
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return "", err
@@ -563,7 +563,7 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 		if user.Email == nil {
 			return "", errutil.NewInternalError(ctx, "unable to send OTP to this account")
 		}
-		if err := s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
+		if err := s.natsPublisher.PublishEmailOTP(ctx, *user.Email, user.Username, code, s.config.OTP.EmailVerificationTemplate, s.config.OTP.EmailSubject); err != nil {
 			// Log error but don't fail the operation since OTP is created?
 			// Ideally we should fail, but for now lets return error
 			return "", err
@@ -572,7 +572,7 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 		if user.Phone == nil {
 			return "", errutil.NewInternalError(ctx, "unable to send OTP to this account")
 		}
-		if err := s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.OTP.SMSVerificationTemplate); err != nil {
+		if err := s.natsPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.OTP.SMSVerificationTemplate); err != nil {
 			return "", err
 		}
 	default:
@@ -647,7 +647,7 @@ func (s *UserService) FollowUser(ctx context.Context, followerID, followingID uu
 	if err := s.followRepo.Create(ctx, follow); err != nil {
 		return err
 	}
-	if s.kafkaPublisher != nil {
+	if s.natsPublisher != nil {
 		followerCount, _ := s.followRepo.CountFollowers(ctx, followingID)
 		followerDisplayName := ""
 		followerUsername := ""
@@ -670,7 +670,7 @@ func (s *UserService) FollowUser(ctx context.Context, followerID, followingID uu
 				followerAvatarURL = strings.TrimSpace(*follower.AvatarURL)
 			}
 		}
-		_ = s.kafkaPublisher.PublishFollowEvent(
+		_ = s.natsPublisher.PublishFollowEvent(
 			ctx,
 			followerID.String(),
 			followingID.String(),
@@ -762,7 +762,7 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 		}
 
 		// Cooldown passed - resend the same OTP
-		if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.OTP.SMSVerificationTemplate); err != nil {
+		if err := s.natsPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.OTP.SMSVerificationTemplate); err != nil {
 			return false, 0, err
 		}
 
@@ -804,8 +804,8 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 		return false, 0, err
 	}
 
-	// Publish to Kafka
-	if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, code, s.config.OTP.SMSVerificationTemplate); err != nil {
+	// Publish to NATS
+	if err := s.natsPublisher.PublishSMSOTP(ctx, phone, code, s.config.OTP.SMSVerificationTemplate); err != nil {
 		return false, 0, err
 	}
 
@@ -1428,7 +1428,7 @@ func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, em
 			}
 
 			// Resend the same OTP
-			if err := s.kafkaPublisher.PublishEmailOTP(ctx, email, user.Username, existingOTP.Code, s.config.OTP.EmailSetEmailTemplate, s.config.OTP.EmailSetEmailSubject); err != nil {
+			if err := s.natsPublisher.PublishEmailOTP(ctx, email, user.Username, existingOTP.Code, s.config.OTP.EmailSetEmailTemplate, s.config.OTP.EmailSetEmailSubject); err != nil {
 				return false, 0, isChange, err
 			}
 
@@ -1478,7 +1478,7 @@ func (s *UserService) InitiateSetEmail(ctx context.Context, userID uuid.UUID, em
 	}
 
 	// Send email OTP
-	if err := s.kafkaPublisher.PublishEmailOTP(ctx, email, user.Username, code, s.config.OTP.EmailSetEmailTemplate, s.config.OTP.EmailSetEmailSubject); err != nil {
+	if err := s.natsPublisher.PublishEmailOTP(ctx, email, user.Username, code, s.config.OTP.EmailSetEmailTemplate, s.config.OTP.EmailSetEmailSubject); err != nil {
 		return false, 0, isChange, err
 	}
 
@@ -1620,7 +1620,7 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 			}
 
 			// Resend the same OTP
-			if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.OTP.SMSSetPhoneTemplate); err != nil {
+			if err := s.natsPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.OTP.SMSSetPhoneTemplate); err != nil {
 				return false, 0, isChange, err
 			}
 
@@ -1670,7 +1670,7 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 	}
 
 	// Send SMS OTP
-	if err := s.kafkaPublisher.PublishSMSOTP(ctx, phone, code, s.config.OTP.SMSSetPhoneTemplate); err != nil {
+	if err := s.natsPublisher.PublishSMSOTP(ctx, phone, code, s.config.OTP.SMSSetPhoneTemplate); err != nil {
 		return false, 0, isChange, err
 	}
 
@@ -1800,11 +1800,11 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 
 		// Resend the same OTP
 		if channel == "sms" {
-			if err := s.kafkaPublisher.PublishSMSOTP(ctx, recipient, existingOTP.Code, s.config.OTP.SMSPasswordChangeTemplate); err != nil {
+			if err := s.natsPublisher.PublishSMSOTP(ctx, recipient, existingOTP.Code, s.config.OTP.SMSPasswordChangeTemplate); err != nil {
 				return false, 0, "", err
 			}
 		} else {
-			if err := s.kafkaPublisher.PublishEmailOTP(ctx, recipient, user.Username, existingOTP.Code, s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject); err != nil {
+			if err := s.natsPublisher.PublishEmailOTP(ctx, recipient, user.Username, existingOTP.Code, s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject); err != nil {
 				return false, 0, "", err
 			}
 		}
@@ -1850,11 +1850,11 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 
 	// Send OTP
 	if channel == "sms" {
-		if err := s.kafkaPublisher.PublishSMSOTP(ctx, recipient, code, s.config.OTP.SMSPasswordChangeTemplate); err != nil {
+		if err := s.natsPublisher.PublishSMSOTP(ctx, recipient, code, s.config.OTP.SMSPasswordChangeTemplate); err != nil {
 			return false, 0, "", err
 		}
 	} else {
-		if err := s.kafkaPublisher.PublishEmailOTP(ctx, recipient, user.Username, code, s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject); err != nil {
+		if err := s.natsPublisher.PublishEmailOTP(ctx, recipient, user.Username, code, s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject); err != nil {
 			return false, 0, "", err
 		}
 	}
@@ -2007,10 +2007,10 @@ func (s *UserService) InitiateForgotPassword(ctx context.Context, identifier str
 			if user.FirstName != nil {
 				userName = *user.FirstName
 			}
-			s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, userName, existingOTP.Code,
+			s.natsPublisher.PublishEmailOTP(ctx, *user.Email, userName, existingOTP.Code,
 				s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject)
 		} else if channel == "sms" && user.Phone != nil {
-			s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, existingOTP.Code, s.config.OTP.SMSPasswordChangeTemplate)
+			s.natsPublisher.PublishSMSOTP(ctx, *user.Phone, existingOTP.Code, s.config.OTP.SMSPasswordChangeTemplate)
 		}
 
 		// Update last_sent_at
@@ -2055,10 +2055,10 @@ func (s *UserService) InitiateForgotPassword(ctx context.Context, identifier str
 		if user.FirstName != nil {
 			userName = *user.FirstName
 		}
-		s.kafkaPublisher.PublishEmailOTP(ctx, *user.Email, userName, code,
+		s.natsPublisher.PublishEmailOTP(ctx, *user.Email, userName, code,
 			s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject)
 	} else if channel == "sms" && user.Phone != nil {
-		s.kafkaPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.OTP.SMSPasswordChangeTemplate)
+		s.natsPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.OTP.SMSPasswordChangeTemplate)
 	}
 
 	return maskContact(identifier), 0, nil
@@ -2504,10 +2504,10 @@ func (s *UserService) RequestAccountDeletion(ctx context.Context, userID uuid.UU
 		if user.FirstName != nil {
 			userName = *user.FirstName
 		}
-		s.kafkaPublisher.PublishEmailOTP(ctx, contact, userName, code,
+		s.natsPublisher.PublishEmailOTP(ctx, contact, userName, code,
 			s.config.OTP.EmailVerificationTemplate, "Account Deletion Verification")
 	} else {
-		s.kafkaPublisher.PublishSMSOTP(ctx, contact, code, s.config.OTP.SMSVerificationTemplate)
+		s.natsPublisher.PublishSMSOTP(ctx, contact, code, s.config.OTP.SMSVerificationTemplate)
 	}
 
 	return maskContact(contact), 0, nil

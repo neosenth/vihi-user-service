@@ -30,7 +30,7 @@ import (
 	"vihi-user-service/internal/service"
 	"vihi-user-service/pkg/auth"
 	googlepkg "vihi-user-service/pkg/google"
-	kafkapkg "vihi-user-service/pkg/kafka"
+	natspkg "vihi-user-service/pkg/nats"
 	"vihi-user-service/pkg/ratelimit"
 
 	"git.xsenth.com/neosenth/vihi-gen-go/user/v1/userv1connect"
@@ -129,37 +129,38 @@ func main() {
 	// Initialize Google OAuth
 	googleOAuth := googlepkg.NewGoogleOAuth(cfg.Auth.GoogleClientID, cfg.Auth.GoogleClientSecret)
 
-	// Initialize Kafka OTP Publisher
-	emailOTPConfig := &kafkapkg.EmailOTPConfig{
+	// Initialize NATS OTP Publisher
+	emailOTPConfig := &natspkg.EmailOTPConfig{
 		FromName:      cfg.OTP.EmailFromName,
 		FromEmail:     cfg.OTP.EmailFromEmail,
 		ExpiryMinutes: cfg.OTP.ExpiryMinutes, // Using shared minutes
 		CompanyName:   cfg.OTP.EmailCompanyName,
 	}
-	smsOTPConfig := &kafkapkg.SMSOTPConfig{
+	smsOTPConfig := &natspkg.SMSOTPConfig{
 		ExpiryMinutes: cfg.OTP.ExpiryMinutes, // Using shared minutes
 	}
-	kafkaPublisher, err := kafkapkg.NewOTPPublisher(
-		cfg.Kafka.Brokers,
-		cfg.Kafka.EmailTopic,
-		cfg.Kafka.SMSTopic,
-		cfg.Kafka.UserEventTopic,
+	natsPublisher, err := natspkg.NewOTPPublisher(
+		cfg.NATS.Servers,
+		cfg.NATS.AuthToken,
+		cfg.NATS.EmailSubject,
+		cfg.NATS.SMSSubject,
+		cfg.NATS.UserEventSubject,
 		emailOTPConfig,
 		smsOTPConfig,
 	)
 	if err != nil {
-		log.Fatalf("Failed to initialize Kafka publisher: %v", err)
+		log.Fatalf("Failed to initialize NATS publisher: %v", err)
 	}
-	defer kafkaPublisher.Close()
+	defer natsPublisher.Close()
 
-	// Ping Kafka to ensure connection
-	kafkaCtx, kafkaCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	if err := kafkaPublisher.Ping(kafkaCtx); err != nil {
-		log.Printf("Warning: Failed to connect to Kafka: %v. OTP publishing may fail.", err)
+	// Ping NATS to ensure connection
+	natsCtx, natsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := natsPublisher.Ping(natsCtx); err != nil {
+		log.Printf("Warning: Failed to connect to NATS: %v. OTP publishing may fail.", err)
 	} else {
-		log.Println("Successfully connected to Kafka")
+		log.Println("Successfully connected to NATS")
 	}
-	kafkaCancel()
+	natsCancel()
 
 	// Initialize S3 Client
 	s3Config, err := awsconfig.LoadDefaultConfig(context.TODO(),
@@ -195,7 +196,7 @@ func main() {
 		blockRepo,
 		jwtManager,
 		googleOAuth,
-		kafkaPublisher,
+		natsPublisher,
 		s3Client,
 		cfg,
 	)

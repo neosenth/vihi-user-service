@@ -24,7 +24,7 @@ VIHI User Service handles all aspects of user identity, multi-provider authentic
 
 ### Security
 - **Rate Limiting**: Redis-based rate limiting per endpoint
-- **OTP Verification**: Email and phone verification via Kafka → Comms Service
+- **OTP Verification**: Email and phone verification via NATS → Comms Service
 - **BCrypt Hashing**: Secure password storage
 - **Device Tracking**: Track sessions by device ID, name, IP, and user agent
 
@@ -40,7 +40,7 @@ VIHI User Service handles all aspects of user identity, multi-provider authentic
 | Transport | [ConnectRPC](https://connectrpc.com/) (gRPC compatible) |
 | Database | PostgreSQL |
 | Cache | Redis |
-| Message Queue | Kafka (for OTP notifications) |
+| Message Queue | NATS JetStream (for OTP notifications) |
 | Proto Registry | [VIHI Proto Registry](https://git.xsenth.com/neosenth/vihi-proto-registry) |
 | Go SDK | [VIHI Gen-Go](https://git.xsenth.com/neosenth/vihi-gen-go) |
 
@@ -61,7 +61,7 @@ vihi-user-service/
 │   ├── contextutil/      # Context utilities
 │   ├── errutil/          # Error handling utilities
 │   ├── google/           # Google OAuth client
-│   ├── kafka/            # Kafka OTP publisher
+│   ├── nats/             # NATS OTP publisher
 │   ├── otp/              # OTP generation
 │   ├── password/         # Password hashing
 │   ├── ratelimit/        # Rate limiting
@@ -77,7 +77,7 @@ vihi-user-service/
 - Go 1.21+
 - PostgreSQL
 - Redis
-- Kafka (for OTP notifications)
+- NATS (for OTP notifications)
 
 ### 1. Environment Setup
 
@@ -206,10 +206,11 @@ REFRESH_TOKEN_EXPIRY=168h
 GOOGLE_CLIENT_ID=your-client-id
 GOOGLE_CLIENT_SECRET=your-client-secret
 
-# Kafka (for OTP notifications)
-KAFKA_BROKERS=localhost:9092
-KAFKA_EMAIL_TOPIC=email-notifications
-KAFKA_SMS_TOPIC=sms-notifications
+# NATS (for OTP notifications)
+NATS_SERVERS=nats://localhost:4222
+NATS_AUTH_TOKEN=your-nats-auth-token
+NATS_SUBJECT_EMAIL=vihi.notification.email.commands.v1
+NATS_SUBJECT_SMS=vihi.notification.sms.commands.v1
 
 # Session Management
 MAX_SESSIONS_PER_USER=5
@@ -217,10 +218,10 @@ MAX_SESSIONS_PER_USER=5
 
 ## 🔄 OTP Flow
 
-OTP notifications are sent via Kafka to the Comms Service:
+OTP notifications are sent via NATS to the Comms Service:
 
 ```
-User Service → Kafka → Comms Service → SMS/Email Provider
+User Service → NATS → Comms Service → SMS/Email Provider
 ```
 
 Message format for SMS OTP:

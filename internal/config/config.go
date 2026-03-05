@@ -16,11 +16,12 @@ type RateLimitConfig struct {
 	Window time.Duration
 }
 
-type KafkaConfig struct {
-	Brokers        []string
-	EmailTopic     string
-	SMSTopic       string
-	UserEventTopic string // user events (follow, etc.) for notification and other consumers
+type NATSConfig struct {
+	Servers        []string
+	AuthToken      string
+	EmailSubject     string
+	SMSSubject       string
+	UserEventSubject string // user events (follow, etc.) for notification and other consumers
 }
 
 type StorageConfig struct {
@@ -119,7 +120,7 @@ type Config struct {
 	Redis    RedisConfig
 	Auth     AuthConfig
 	OTP      OTPConfig
-	Kafka    KafkaConfig
+	NATS     NATSConfig
 	Storage  StorageConfig
 	Service  ServiceConfig
 	Password PasswordConfig
@@ -221,11 +222,12 @@ func Load() *Config {
 			SMSSetPhoneTemplate:       getEnv("SMS_OTP_SET_PHONE_TEMPLATE", "NEOSENTH_OTP"),
 			SMSPasswordChangeTemplate: getEnv("SMS_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_OTP"),
 		},
-		Kafka: KafkaConfig{
-			Brokers:        getEnvSlice("KAFKA_BROKERS", []string{"localhost:9092"}),
-			EmailTopic:     getEnv("KAFKA_EMAIL_TOPIC", "vihi.notification.email.commands.v1"),
-			SMSTopic:       getEnv("KAFKA_SMS_TOPIC", "vihi.notification.sms.commands.v1"),
-			UserEventTopic: getEnv("KAFKA_USER_EVENT_TOPIC", "vihi.user.events.v1"),
+		NATS: NATSConfig{
+			Servers:          getEnvSlice("NATS_SERVERS", []string{"nats://localhost:4222"}),
+			AuthToken:        getEnv("NATS_AUTH_TOKEN", ""),
+			EmailSubject:     getEnv("NATS_SUBJECT_EMAIL", "vihi.notification.email.commands.v1"),
+			SMSSubject:       getEnv("NATS_SUBJECT_SMS", "vihi.notification.sms.commands.v1"),
+			UserEventSubject: getEnv("NATS_SUBJECT_USER_EVENTS", "vihi.user.events.v1"),
 		},
 		Storage: StorageConfig{
 			Endpoint:  getEnv("S3_ENDPOINT", ""),
