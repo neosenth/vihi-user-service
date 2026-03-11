@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
 	"strings"
 	"time"
 
@@ -33,6 +34,18 @@ func NewUserHandler(service *service.UserService, cfg *config.Config) *UserHandl
 		service: service,
 		config:  cfg,
 	}
+}
+
+// setMediaTokenCookie generates a fresh media CDN JWT and attaches it as a
+// Set-Cookie header on the given ConnectRPC response. Errors are silently
+// ignored so callers are never blocked by token generation failures.
+func (h *UserHandler) setMediaTokenCookie(resp interface{ Header() http.Header }) {
+	token, err := h.service.GenerateMediaToken()
+	if err != nil || token == "" {
+		return
+	}
+	cookie := fmt.Sprintf("vihi_media_token=%s; Path=/; Max-Age=21600; Secure; SameSite=None", token)
+	resp.Header().Set("Set-Cookie", cookie)
 }
 
 // User CRUD operations
@@ -263,12 +276,14 @@ func (h *UserHandler) Authenticate(ctx context.Context, req *connect.Request[use
 		return nil, err
 	}
 
-	return connect.NewResponse(&userv1.AuthenticateResponse{
+	resp := connect.NewResponse(&userv1.AuthenticateResponse{
 		User:         toProtoUserSelf(user),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    expiresAt.Unix(),
-	}), nil
+	})
+	h.setMediaTokenCookie(resp)
+	return resp, nil
 }
 
 // RefreshToken issues a new access token using a valid refresh token.
@@ -278,11 +293,13 @@ func (h *UserHandler) RefreshToken(ctx context.Context, req *connect.Request[use
 		return nil, err
 	}
 
-	return connect.NewResponse(&userv1.RefreshTokenResponse{
+	resp := connect.NewResponse(&userv1.RefreshTokenResponse{
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    expiresAt.Unix(),
-	}), nil
+	})
+	h.setMediaTokenCookie(resp)
+	return resp, nil
 }
 
 // Logout invalidates a user's session by revoking their refresh token.
@@ -504,13 +521,15 @@ func (h *UserHandler) VerifyPhoneLoginOTP(ctx context.Context, req *connect.Requ
 		return nil, err
 	}
 
-	return connect.NewResponse(&userv1.VerifyPhoneLoginOTPResponse{
+	resp := connect.NewResponse(&userv1.VerifyPhoneLoginOTPResponse{
 		User:         toProtoUserSelf(user),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    expiresAt.Unix(),
 		IsNewUser:    isNewUser,
-	}), nil
+	})
+	h.setMediaTokenCookie(resp)
+	return resp, nil
 }
 
 // Google OAuth
@@ -524,13 +543,15 @@ func (h *UserHandler) GoogleAuth(ctx context.Context, req *connect.Request[userv
 		return nil, err
 	}
 
-	return connect.NewResponse(&userv1.GoogleAuthResponse{
+	resp := connect.NewResponse(&userv1.GoogleAuthResponse{
 		User:         toProtoUserSelf(user),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    expiresAt.Unix(),
 		IsNewUser:    isNewUser,
-	}), nil
+	})
+	h.setMediaTokenCookie(resp)
+	return resp, nil
 }
 
 // GetGoogleAuthURL generates a Google OAuth authorization URL
@@ -1094,9 +1115,11 @@ func (h *UserHandler) GetMe(ctx context.Context, req *connect.Request[userv1.Get
 		return nil, err
 	}
 
-	return connect.NewResponse(&userv1.GetMeResponse{
+	resp := connect.NewResponse(&userv1.GetMeResponse{
 		User: toProtoUserSelf(user),
-	}), nil
+	})
+	h.setMediaTokenCookie(resp)
+	return resp, nil
 }
 
 // GetUserByUsername
@@ -1598,11 +1621,7 @@ func (h *UserHandler) InitiateAvatarUpload(ctx context.Context, req *connect.Req
 		UploadId:  uploadID,
 		Headers:   headers,
 	})
-	// Set media token cookie so client can load avatar via CDN (same pattern as video-service)
-	if token, tokErr := h.service.GenerateMediaToken(); tokErr == nil && token != "" {
-		cookie := fmt.Sprintf("vihi_media_token=%s; Path=/; Max-Age=21600; Secure; SameSite=None", token)
-		resp.Header().Set("Set-Cookie", cookie)
-	}
+	h.setMediaTokenCookie(resp)
 	return resp, nil
 }
 
@@ -1628,10 +1647,6 @@ func (h *UserHandler) ConfirmAvatarUpload(ctx context.Context, req *connect.Requ
 	resp := connect.NewResponse(&userv1.ConfirmAvatarUploadResponse{
 		User: toProtoUserSelf(user),
 	})
-	// Set media token cookie so client can load the new avatar URL via CDN (same pattern as video-service)
-	if token, tokErr := h.service.GenerateMediaToken(); tokErr == nil && token != "" {
-		cookie := fmt.Sprintf("vihi_media_token=%s; Path=/; Max-Age=21600; Secure; SameSite=None", token)
-		resp.Header().Set("Set-Cookie", cookie)
-	}
+	h.setMediaTokenCookie(resp)
 	return resp, nil
 }
