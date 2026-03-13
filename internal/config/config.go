@@ -93,6 +93,10 @@ type OTPConfig struct {
 	SMSVerificationTemplate   string
 	SMSSetPhoneTemplate       string
 	SMSPasswordChangeTemplate string
+
+	// Play Reviewer: when both set, this phone can log in with the fixed OTP (no SMS sent)
+	TestReviewerPhone string // E.164 e.g. +15551234567
+	TestReviewerOTP   string // 6-digit e.g. 123456
 }
 
 type ServiceConfig struct {
@@ -221,6 +225,10 @@ func Load() *Config {
 			SMSVerificationTemplate:   getEnv("SMS_OTP_VERIFICATION_TEMPLATE", "NEOSENTH_OTP"),
 			SMSSetPhoneTemplate:       getEnv("SMS_OTP_SET_PHONE_TEMPLATE", "NEOSENTH_OTP"),
 			SMSPasswordChangeTemplate: getEnv("SMS_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_OTP"),
+
+			// Play Reviewer test account (optional)
+			TestReviewerPhone: strings.TrimSpace(getEnv("PLAY_REVIEWER_TEST_PHONE", "")),
+			TestReviewerOTP:   strings.TrimSpace(getEnv("PLAY_REVIEWER_TEST_OTP", "")),
 		},
 		NATS: NATSConfig{
 			Servers:          getEnvSlice("NATS_SERVERS", []string{"nats://localhost:4222"}),
@@ -388,6 +396,11 @@ func getEnvAsDuration(key string, defaultValue time.Duration) time.Duration {
 		return defaultValue
 	}
 	return val
+}
+
+// IsTestReviewerEnabled returns true only when both Play Reviewer env vars are set.
+func (c OTPConfig) IsTestReviewerEnabled() bool {
+	return c.TestReviewerPhone != "" && c.TestReviewerOTP != ""
 }
 
 func (c *Config) GetDatabaseURL() string {

@@ -725,6 +725,12 @@ func (s *UserService) GetFollowing(ctx context.Context, userID uuid.UUID, limit,
 	return users, total, nil
 }
 
+// normalizePhone normalizes E.164 for comparison (handles optional spaces).
+func normalizePhone(phone string) string {
+	s := strings.TrimSpace(phone)
+	return strings.ReplaceAll(s, " ", "")
+}
+
 // Phone OTP Authentication
 
 // SendPhoneLoginOTP sends an OTP to the phone number for login/registration
@@ -741,6 +747,47 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 	phone = strings.TrimSpace(phone)
 	if !strings.HasPrefix(phone, "+") {
 		return false, 0, errutil.NewInvalidArgumentError(ctx, "phone must be in E.164 format", map[string]string{"phone": "must start with +"})
+	}
+
+	// Play Reviewer: test phone branch (skip SMS, use fixed OTP)
+	if s.config.OTP.IsTestReviewerEnabled() && normalizePhone(phone) == normalizePhone(s.config.OTP.TestReviewerPhone) {
+		existingOTP, err := s.phoneOTPRepo.GetLatestByPhone(ctx, phone)
+		if err != nil && err != errutil.ErrNotFound {
+			return false, 0, err
+		}
+		if existingOTP != nil && existingOTP.ExpiresAt.After(time.Now()) && existingOTP.VerifiedAt == nil {
+			timeSinceLastSent := time.Since(existingOTP.LastSentAt)
+			if timeSinceLastSent < s.config.OTP.Cooldown {
+				retryAfter := int64(s.config.OTP.Cooldown.Seconds() - timeSinceLastSent.Seconds())
+				if retryAfter < 1 {
+					retryAfter = 1
+				}
+				return false, retryAfter, nil
+			}
+			s.phoneOTPRepo.UpdateLastSentAt(ctx, existingOTP.ID)
+			return true, int64(s.config.OTP.Cooldown.Seconds()), nil
+		}
+		recentCount, err := s.phoneOTPRepo.CountRecentByPhone(ctx, phone, 10*time.Minute)
+		if err != nil {
+			return false, 0, err
+		}
+		if recentCount >= 5 {
+			return false, 600, errutil.NewRateLimitError(ctx, "too many OTP requests, please try again later", 600)
+		}
+		now := time.Now()
+		otpModel := &models.PhoneLoginOTP{
+			ID:         uuid.New(),
+			Phone:      phone,
+			Code:       s.config.OTP.TestReviewerOTP,
+			Attempts:   0,
+			ExpiresAt:  now.Add(s.config.OTP.Expiry),
+			LastSentAt: now,
+			CreatedAt:  now,
+		}
+		if err := s.phoneOTPRepo.CreateAndInvalidatePrevious(ctx, otpModel); err != nil {
+			return false, 0, err
+		}
+		return true, int64(s.config.OTP.Cooldown.Seconds()), nil
 	}
 
 	// Check for existing valid OTP (unexpired and unverified)
