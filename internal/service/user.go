@@ -725,6 +725,16 @@ func (s *UserService) GetFollowing(ctx context.Context, userID uuid.UUID, limit,
 	return users, total, nil
 }
 
+// IsFollowing returns true if followerID follows followingID.
+func (s *UserService) IsFollowing(ctx context.Context, followerID, followingID uuid.UUID) (bool, error) {
+	return s.followRepo.IsFollowing(ctx, followerID, followingID)
+}
+
+// IsFollowingBatch returns a map of followingID -> true for each ID that followerID follows.
+func (s *UserService) IsFollowingBatch(ctx context.Context, followerID uuid.UUID, followingIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	return s.followRepo.IsFollowingBatch(ctx, followerID, followingIDs)
+}
+
 // normalizePhone normalizes E.164 for comparison (handles optional spaces).
 func normalizePhone(phone string) string {
 	s := strings.TrimSpace(phone)

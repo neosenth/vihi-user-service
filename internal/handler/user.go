@@ -110,8 +110,13 @@ func (h *UserHandler) GetUser(ctx context.Context, req *connect.Request[userv1.G
 		return nil, err
 	}
 
+	isFollowing := false
+	if requesterID != nil && *requesterID != id {
+		isFollowing, _ = h.service.IsFollowing(ctx, *requesterID, id)
+	}
+
 	return connect.NewResponse(&userv1.GetUserResponse{
-		User: toPublicUser(user),
+		User: toPublicUserWithFollowing(user, isFollowing),
 	}), nil
 }
 
@@ -247,10 +252,7 @@ func (h *UserHandler) ListUsers(ctx context.Context, req *connect.Request[userv1
 		return nil, err
 	}
 
-	protoUsers := make([]*userv1.PublicUser, len(users))
-	for i, u := range users {
-		protoUsers[i] = toPublicUser(u)
-	}
+	protoUsers := h.enrichPublicUsersWithFollowing(ctx, users)
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
 
@@ -423,10 +425,7 @@ func (h *UserHandler) GetFollowers(ctx context.Context, req *connect.Request[use
 		return nil, err
 	}
 
-	protoUsers := make([]*userv1.PublicUser, len(users))
-	for i, u := range users {
-		protoUsers[i] = toPublicUser(u)
-	}
+	protoUsers := h.enrichPublicUsersWithFollowing(ctx, users)
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
 
@@ -473,10 +472,7 @@ func (h *UserHandler) GetFollowing(ctx context.Context, req *connect.Request[use
 		return nil, err
 	}
 
-	protoUsers := make([]*userv1.PublicUser, len(users))
-	for i, u := range users {
-		protoUsers[i] = toPublicUser(u)
-	}
+	protoUsers := h.enrichPublicUsersWithFollowing(ctx, users)
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
 
@@ -1018,12 +1014,53 @@ func toUserSummary(u *models.User) *userv1.UserSummary {
 	}
 }
 
+// enrichPublicUsersWithFollowing converts users to PublicUser slice with is_following set from the authenticated viewer.
+func (h *UserHandler) enrichPublicUsersWithFollowing(ctx context.Context, users []*models.User) []*userv1.PublicUser {
+	if len(users) == 0 {
+		return nil
+	}
+	requesterIDStr := middleware.GetUserIDFromContext(ctx)
+	if requesterIDStr == "" {
+		protoUsers := make([]*userv1.PublicUser, len(users))
+		for i, u := range users {
+			protoUsers[i] = toPublicUserWithFollowing(u, false)
+		}
+		return protoUsers
+	}
+	requesterID, err := uuid.Parse(requesterIDStr)
+	if err != nil {
+		protoUsers := make([]*userv1.PublicUser, len(users))
+		for i, u := range users {
+			protoUsers[i] = toPublicUserWithFollowing(u, false)
+		}
+		return protoUsers
+	}
+	ids := make([]uuid.UUID, 0, len(users))
+	for _, u := range users {
+		if u.ID != requesterID {
+			ids = append(ids, u.ID)
+		}
+	}
+	followingMap, _ := h.service.IsFollowingBatch(ctx, requesterID, ids)
+	protoUsers := make([]*userv1.PublicUser, len(users))
+	for i, u := range users {
+		isFollowing := followingMap[u.ID]
+		protoUsers[i] = toPublicUserWithFollowing(u, isFollowing)
+	}
+	return protoUsers
+}
+
 // toPublicUser converts an internal User model to its Public Protobuf representation (safe for public exposure).
+// Use toPublicUserWithFollowing when the viewer's follow state is known.
 func toPublicUser(u *models.User) *userv1.PublicUser {
+	return toPublicUserWithFollowing(u, false)
+}
+
+// toPublicUserWithFollowing converts an internal User model to PublicUser with is_following set.
+func toPublicUserWithFollowing(u *models.User, isFollowing bool) *userv1.PublicUser {
 	if u == nil {
 		return nil
 	}
-
 	return &userv1.PublicUser{
 		Id:             u.ID.String(),
 		Username:       u.Username,
@@ -1034,6 +1071,7 @@ func toPublicUser(u *models.User) *userv1.PublicUser {
 		LastName:       getStringValue(u.LastName),
 		FollowerCount:  u.FollowerCount,
 		FollowingCount: u.FollowingCount,
+		IsFollowing:    isFollowing,
 	}
 }
 
@@ -1142,8 +1180,13 @@ func (h *UserHandler) GetUserByUsername(ctx context.Context, req *connect.Reques
 		return nil, err
 	}
 
+	isFollowing := false
+	if requesterID != nil && *requesterID != user.ID {
+		isFollowing, _ = h.service.IsFollowing(ctx, *requesterID, user.ID)
+	}
+
 	return connect.NewResponse(&userv1.GetUserByUsernameResponse{
-		User: toPublicUser(user),
+		User: toPublicUserWithFollowing(user, isFollowing),
 	}), nil
 }
 

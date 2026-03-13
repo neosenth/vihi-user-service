@@ -9,6 +9,7 @@ import (
 	"vihi-user-service/pkg/errutil"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 type FollowRepository interface {
@@ -17,6 +18,7 @@ type FollowRepository interface {
 	GetFollowers(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, error)
 	GetFollowing(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, error)
 	IsFollowing(ctx context.Context, followerID, followingID uuid.UUID) (bool, error)
+	IsFollowingBatch(ctx context.Context, followerID uuid.UUID, followingIDs []uuid.UUID) (map[uuid.UUID]bool, error)
 	CountFollowers(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountFollowing(ctx context.Context, userID uuid.UUID) (int64, error)
 }
@@ -129,6 +131,33 @@ func (r *followRepository) IsFollowing(ctx context.Context, followerID, followin
 	var exists bool
 	err := r.db.QueryRowContext(ctx, query, followerID, followingID).Scan(&exists)
 	return exists, err
+}
+
+func (r *followRepository) IsFollowingBatch(ctx context.Context, followerID uuid.UUID, followingIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	result := make(map[uuid.UUID]bool, len(followingIDs))
+	for _, id := range followingIDs {
+		result[id] = false
+	}
+	if len(followingIDs) == 0 {
+		return result, nil
+	}
+	query := `
+		SELECT following_id FROM follows
+		WHERE follower_id = $1 AND following_id = ANY($2::uuid[])
+	`
+	rows, err := r.db.QueryContext(ctx, query, followerID, pq.Array(followingIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		result[id] = true
+	}
+	return result, rows.Err()
 }
 
 func (r *followRepository) CountFollowers(ctx context.Context, userID uuid.UUID) (int64, error) {

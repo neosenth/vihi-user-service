@@ -723,6 +723,23 @@ func (f *FakeFollowRepo) IsFollowing(ctx context.Context, followerID, followingI
 	return false, nil
 }
 
+func (f *FakeFollowRepo) IsFollowingBatch(ctx context.Context, followerID uuid.UUID, followingIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	result := make(map[uuid.UUID]bool, len(followingIDs))
+	for _, id := range followingIDs {
+		result[id] = false
+	}
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	for _, x := range f.follows {
+		if x.FollowerID == followerID {
+			if _, ok := result[x.FollowingID]; ok {
+				result[x.FollowingID] = true
+			}
+		}
+	}
+	return result, nil
+}
+
 func (f *FakeFollowRepo) CountFollowers(ctx context.Context, userID uuid.UUID) (int64, error) {
 	var n int64
 	f.mu.RLock()
