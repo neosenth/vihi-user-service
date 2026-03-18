@@ -139,7 +139,7 @@ func main() {
 	smsOTPConfig := &natspkg.SMSOTPConfig{
 		ExpiryMinutes: cfg.OTP.ExpiryMinutes, // Using shared minutes
 	}
-	natsPublisher, err := natspkg.NewOTPPublisher(
+	natsPublisher, err := natspkg.NewPublisher(
 		cfg.NATS.Servers,
 		cfg.NATS.AuthToken,
 		cfg.NATS.EmailSubject,

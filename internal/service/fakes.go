@@ -49,20 +49,27 @@ func DefaultTestConfig() *config.Config {
 	}
 }
 
-// MockOTPPublisher is a no-op OTP publisher for tests.
-type MockOTPPublisher struct{}
+// MockPublisher is a no-op publisher for tests.
+type MockPublisher struct{}
 
-func (m *MockOTPPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error {
+func (m *MockPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error {
 	return nil
 }
-func (m *MockOTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
+func (m *MockPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
 	return nil
 }
-func (m *MockOTPPublisher) PublishFollowEvent(
+func (m *MockPublisher) PublishFollowEvent(
 	ctx context.Context,
 	followerID, followingID string,
 	followerCount int64,
 	followerDisplayName, followerUsername, followerAvatarURL string,
+) error {
+	return nil
+}
+
+func (m *MockPublisher) PublishUnfollowEvent(
+	ctx context.Context,
+	followerID, followingID string,
 ) error {
 	return nil
 }

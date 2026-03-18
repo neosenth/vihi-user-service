@@ -22,8 +22,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// OTPPublisher is the interface for publishing OTP and user events (allows mocking in tests).
-type OTPPublisher interface {
+// Publisher is the interface for publishing OTP and user events (allows mocking in tests).
+type Publisher interface {
 	PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error
 	PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error
 	PublishFollowEvent(
@@ -31,6 +31,10 @@ type OTPPublisher interface {
 		followerID, followingID string,
 		followerCount int64,
 		followerDisplayName, followerUsername, followerAvatarURL string,
+	) error
+	PublishUnfollowEvent(
+		ctx context.Context,
+		followerID, followingID string,
 	) error
 }
 
@@ -62,7 +66,7 @@ type UserService struct {
 	blockRepo      repository.BlockRepository
 	jwtManager     *auth.JWTManager
 	googleOAuth    GoogleOAuthProvider
-	natsPublisher  OTPPublisher
+	natsPublisher  Publisher
 	config         *config.Config
 	s3Client       *s3.Client
 	presignClient  *s3.PresignClient
@@ -78,7 +82,7 @@ func NewUserService(
 	blockRepo repository.BlockRepository,
 	jwtManager *auth.JWTManager,
 	googleOAuth GoogleOAuthProvider,
-	natsPublisher OTPPublisher,
+	natsPublisher Publisher,
 	s3Client *s3.Client,
 	cfg *config.Config,
 ) *UserService {
@@ -684,7 +688,11 @@ func (s *UserService) FollowUser(ctx context.Context, followerID, followingID uu
 }
 
 func (s *UserService) UnfollowUser(ctx context.Context, followerID, followingID uuid.UUID) error {
-	return s.followRepo.Delete(ctx, followerID, followingID)
+	err := s.followRepo.Delete(ctx, followerID, followingID)
+	if err == nil && s.natsPublisher != nil {
+		_ = s.natsPublisher.PublishUnfollowEvent(ctx, followerID.String(), followingID.String())
+	}
+	return err
 }
 
 func (s *UserService) GetFollowers(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, int64, error) {

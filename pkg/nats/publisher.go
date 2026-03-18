@@ -22,7 +22,7 @@ type SMSOTPConfig struct {
 	ExpiryMinutes int
 }
 
-type OTPPublisher struct {
+type Publisher struct {
 	nc             *nats.Conn
 	js             nats.JetStreamContext
 	emailSubject     string
@@ -32,7 +32,7 @@ type OTPPublisher struct {
 	smsConfig      *SMSOTPConfig
 }
 
-func NewOTPPublisher(servers []string, authToken, emailSubject, smsSubject, userEventSubject string, emailConfig *EmailOTPConfig, smsConfig *SMSOTPConfig) (*OTPPublisher, error) {
+func NewPublisher(servers []string, authToken, emailSubject, smsSubject, userEventSubject string, emailConfig *EmailOTPConfig, smsConfig *SMSOTPConfig) (*Publisher, error) {
 	if len(servers) == 0 {
 		return nil, fmt.Errorf("no NATS server URL provided")
 	}
@@ -53,7 +53,7 @@ func NewOTPPublisher(servers []string, authToken, emailSubject, smsSubject, user
 		nc.Close()
 		return nil, fmt.Errorf("failed to create JetStream context: %w", err)
 	}
-	return &OTPPublisher{
+	return &Publisher{
 		nc:             nc,
 		js:             js,
 		emailSubject:     emailSubject,
@@ -66,8 +66,9 @@ func NewOTPPublisher(servers []string, authToken, emailSubject, smsSubject, user
 
 // CloudEvents 1.0 envelope for user.events (consistent with video/chat/ixns)
 const (
-	UserEventTypeFollowCreated = "vihi.user.follow.created"
-	UserEventSource            = "/services/user-service"
+	UserEventTypeFollowCreated   = "vihi.user.follow.created"
+	UserEventTypeUnfollowCreated = "vihi.user.unfollow.created"
+	UserEventSource              = "/services/user-service"
 )
 
 // CloudEventEnvelope is CloudEvents v1.0 structure for user.events
@@ -92,7 +93,7 @@ type UserFollowEventData struct {
 }
 
 // PublishFollowEvent publishes a follow event to user.events as CloudEvents (notification service consumes by type)
-func (p *OTPPublisher) PublishFollowEvent(
+func (p *Publisher) PublishFollowEvent(
 	ctx context.Context,
 	followerID, followingID string,
 	followerCount int64,
@@ -117,6 +118,49 @@ func (p *OTPPublisher) PublishFollowEvent(
 	ce := CloudEventEnvelope{
 		SpecVersion: "1.0",
 		Type:        UserEventTypeFollowCreated,
+		Source:      UserEventSource,
+		ID:          uuid.New().String(),
+		Time:        time.Now(),
+		Data:        dataBytes,
+	}
+	value, err := json.Marshal(ce)
+	if err != nil {
+		return fmt.Errorf("marshal CloudEvent: %w", err)
+	}
+	msg := &nats.Msg{
+		Subject: p.userEventSubject,
+		Data:    value,
+		Header: nats.Header{
+			"X-Message-Key": []string{followingID},
+			"Nats-Msg-Id":   []string{ce.ID},
+		},
+	}
+	if _, err := p.js.PublishMsg(msg, nats.Context(ctx)); err != nil {
+		return fmt.Errorf("publish user event: %w", err)
+	}
+	return nil
+}
+
+// PublishUnfollowEvent publishes an unfollow event to user.events as CloudEvents (notification service consumes by type)
+func (p *Publisher) PublishUnfollowEvent(
+	ctx context.Context,
+	followerID, followingID string,
+) error {
+	if p.userEventSubject == "" {
+		return nil
+	}
+	data := UserFollowEventData{
+		FollowerID:          followerID,
+		FollowingID:         followingID,
+		Timestamp:           time.Now().Unix(),
+	}
+	dataBytes, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("marshal user event data: %w", err)
+	}
+	ce := CloudEventEnvelope{
+		SpecVersion: "1.0",
+		Type:        UserEventTypeUnfollowCreated,
 		Source:      UserEventSource,
 		ID:          uuid.New().String(),
 		Time:        time.Now(),
@@ -178,7 +222,7 @@ type EmailData struct {
 }
 
 // PublishSMSOTP publishes an SMS OTP message to NATS.
-func (p *OTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
+func (p *Publisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
 	message := SMSOTPMessage{
 		Type:         "sms",
 		MessageID:    uuid.New().String(),
@@ -227,7 +271,7 @@ func (p *OTPPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateNa
 }
 
 // PublishEmailOTP publishes an Email OTP message to NATS.
-func (p *OTPPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error {
+func (p *Publisher) PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error {
 	message := EmailOTPMessage{
 		Type:         "email",
 		MessageID:    uuid.New().String(),
@@ -281,7 +325,7 @@ func (p *OTPPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp
 }
 
 // Ping checks if NATS servers are reachable
-func (p *OTPPublisher) Ping(ctx context.Context) error {
+func (p *Publisher) Ping(ctx context.Context) error {
 	if p == nil || p.nc == nil {
 		return fmt.Errorf("NATS connection not initialized")
 	}
@@ -292,7 +336,7 @@ func (p *OTPPublisher) Ping(ctx context.Context) error {
 }
 
 // Close closes the NATS connection
-func (p *OTPPublisher) Close() error {
+func (p *Publisher) Close() error {
 	if p == nil || p.nc == nil {
 		return nil
 	}
