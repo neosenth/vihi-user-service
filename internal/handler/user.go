@@ -355,15 +355,30 @@ func (h *UserHandler) VerifyOTP(ctx context.Context, req *connect.Request[userv1
 
 // Follow operations
 
+func authUserIDFromContext(ctx context.Context) (uuid.UUID, error) {
+	userIDStr := middleware.GetUserIDFromContext(ctx)
+	if userIDStr == "" {
+		return uuid.Nil, errutil.NewConnectError(ctx, errutil.ErrUnauthenticated)
+	}
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return uuid.Nil, errutil.NewConnectError(ctx, errutil.ErrUnauthenticated)
+	}
+	return userID, nil
+}
+
 // FollowUser establishes a follow relationship between two users.
 func (h *UserHandler) FollowUser(ctx context.Context, req *connect.Request[userv1.FollowUserRequest]) (*connect.Response[userv1.FollowUserResponse], error) {
-	followerID, err := uuid.Parse(req.Msg.FollowerId)
+	followerID, err := authUserIDFromContext(ctx)
 	if err != nil {
-		return nil, errutil.NewInvalidArgumentError(ctx, "invalid follower id format", map[string]string{"followerId": "must be a valid UUID"})
+		return nil, err
 	}
-	followingID, err := uuid.Parse(req.Msg.FollowingId)
+	if req.Msg.TargetUserId == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "target_user_id is required", map[string]string{"targetUserId": "required"})
+	}
+	followingID, err := uuid.Parse(req.Msg.TargetUserId)
 	if err != nil {
-		return nil, errutil.NewInvalidArgumentError(ctx, "invalid following id format", map[string]string{"followingId": "must be a valid UUID"})
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid target user id format", map[string]string{"targetUserId": "must be a valid UUID"})
 	}
 
 	if err := h.service.FollowUser(ctx, followerID, followingID); err != nil {
@@ -377,13 +392,16 @@ func (h *UserHandler) FollowUser(ctx context.Context, req *connect.Request[userv
 
 // UnfollowUser removes a follow relationship between two users.
 func (h *UserHandler) UnfollowUser(ctx context.Context, req *connect.Request[userv1.UnfollowUserRequest]) (*connect.Response[userv1.UnfollowUserResponse], error) {
-	followerID, err := uuid.Parse(req.Msg.FollowerId)
+	followerID, err := authUserIDFromContext(ctx)
 	if err != nil {
-		return nil, errutil.NewInvalidArgumentError(ctx, "invalid follower id format", map[string]string{"followerId": "must be a valid UUID"})
+		return nil, err
 	}
-	followingID, err := uuid.Parse(req.Msg.FollowingId)
+	if req.Msg.TargetUserId == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "target_user_id is required", map[string]string{"targetUserId": "required"})
+	}
+	followingID, err := uuid.Parse(req.Msg.TargetUserId)
 	if err != nil {
-		return nil, errutil.NewInvalidArgumentError(ctx, "invalid following id format", map[string]string{"followingId": "must be a valid UUID"})
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid target user id format", map[string]string{"targetUserId": "must be a valid UUID"})
 	}
 
 	if err := h.service.UnfollowUser(ctx, followerID, followingID); err != nil {

@@ -60,8 +60,9 @@ func (m *MockPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateN
 }
 func (m *MockPublisher) PublishFollowEvent(
 	ctx context.Context,
-	followerID, followingID string,
+	eventID, aggregateKey, followerID, followingID string,
 	followerCount int64,
+	reciprocalFollowExists *bool,
 	followerDisplayName, followerUsername, followerAvatarURL string,
 ) error {
 	return nil
@@ -69,7 +70,8 @@ func (m *MockPublisher) PublishFollowEvent(
 
 func (m *MockPublisher) PublishUnfollowEvent(
 	ctx context.Context,
-	followerID, followingID string,
+	eventID, aggregateKey, followerID, followingID string,
+	reciprocalFollowExists *bool,
 ) error {
 	return nil
 }
@@ -644,6 +646,7 @@ func (f *FakeFollowRepo) Create(ctx context.Context, follow *models.Follow) erro
 	defer f.mu.Unlock()
 	for _, x := range f.follows {
 		if x.FollowerID == follow.FollowerID && x.FollowingID == follow.FollowingID {
+			follow.CreatedAt = x.CreatedAt
 			return nil
 		}
 	}
@@ -655,16 +658,17 @@ func (f *FakeFollowRepo) Create(ctx context.Context, follow *models.Follow) erro
 	return nil
 }
 
-func (f *FakeFollowRepo) Delete(ctx context.Context, followerID, followingID uuid.UUID) error {
+func (f *FakeFollowRepo) Delete(ctx context.Context, followerID, followingID uuid.UUID) (*models.Follow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for i, x := range f.follows {
 		if x.FollowerID == followerID && x.FollowingID == followingID {
+			deleted := *x
 			f.follows = append(f.follows[:i], f.follows[i+1:]...)
-			return nil
+			return &deleted, nil
 		}
 	}
-	return nil
+	return nil, errutil.ErrNotFound
 }
 
 func (f *FakeFollowRepo) GetFollowers(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, error) {

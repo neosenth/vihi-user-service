@@ -23,13 +23,13 @@ type SMSOTPConfig struct {
 }
 
 type Publisher struct {
-	nc             *nats.Conn
-	js             nats.JetStreamContext
+	nc               *nats.Conn
+	js               nats.JetStreamContext
 	emailSubject     string
 	smsSubject       string
 	userEventSubject string
-	emailConfig    *EmailOTPConfig
-	smsConfig      *SMSOTPConfig
+	emailConfig      *EmailOTPConfig
+	smsConfig        *SMSOTPConfig
 }
 
 func NewPublisher(servers []string, authToken, emailSubject, smsSubject, userEventSubject string, emailConfig *EmailOTPConfig, smsConfig *SMSOTPConfig) (*Publisher, error) {
@@ -54,13 +54,13 @@ func NewPublisher(servers []string, authToken, emailSubject, smsSubject, userEve
 		return nil, fmt.Errorf("failed to create JetStream context: %w", err)
 	}
 	return &Publisher{
-		nc:             nc,
-		js:             js,
+		nc:               nc,
+		js:               js,
 		emailSubject:     emailSubject,
 		smsSubject:       smsSubject,
 		userEventSubject: userEventSubject,
-		emailConfig:    emailConfig,
-		smsConfig:      smsConfig,
+		emailConfig:      emailConfig,
+		smsConfig:        smsConfig,
 	}, nil
 }
 
@@ -83,8 +83,11 @@ type CloudEventEnvelope struct {
 
 // UserFollowEventData is the payload inside CloudEvent data for follow events
 type UserFollowEventData struct {
+	EventID             string `json:"event_id"`
+	AggregateKey        string `json:"aggregate_key"`
 	FollowerID          string `json:"follower_id"`
 	FollowingID         string `json:"following_id"`
+	ViewerFollowsActor  *bool  `json:"viewer_follows_actor,omitempty"`
 	FollowerDisplayName string `json:"follower_display_name,omitempty"`
 	FollowerUsername    string `json:"follower_username,omitempty"`
 	FollowerAvatarURL   string `json:"follower_avatar_url,omitempty"`
@@ -95,20 +98,25 @@ type UserFollowEventData struct {
 // PublishFollowEvent publishes a follow event to user.events as CloudEvents (notification service consumes by type)
 func (p *Publisher) PublishFollowEvent(
 	ctx context.Context,
-	followerID, followingID string,
+	eventID, aggregateKey, followerID, followingID string,
 	followerCount int64,
+	reciprocalFollowExists *bool,
 	followerDisplayName, followerUsername, followerAvatarURL string,
 ) error {
 	if p.userEventSubject == "" {
 		return nil
 	}
+	now := time.Now()
 	data := UserFollowEventData{
+		EventID:             eventID,
+		AggregateKey:        aggregateKey,
 		FollowerID:          followerID,
 		FollowingID:         followingID,
+		ViewerFollowsActor:  reciprocalFollowExists,
 		FollowerDisplayName: followerDisplayName,
 		FollowerUsername:    followerUsername,
 		FollowerAvatarURL:   followerAvatarURL,
-		Timestamp:           time.Now().Unix(),
+		Timestamp:           now.Unix(),
 		FollowerCount:       followerCount,
 	}
 	dataBytes, err := json.Marshal(data)
@@ -119,8 +127,8 @@ func (p *Publisher) PublishFollowEvent(
 		SpecVersion: "1.0",
 		Type:        UserEventTypeFollowCreated,
 		Source:      UserEventSource,
-		ID:          uuid.New().String(),
-		Time:        time.Now(),
+		ID:          eventID,
+		Time:        now,
 		Data:        dataBytes,
 	}
 	value, err := json.Marshal(ce)
@@ -131,7 +139,7 @@ func (p *Publisher) PublishFollowEvent(
 		Subject: p.userEventSubject,
 		Data:    value,
 		Header: nats.Header{
-			"X-Message-Key": []string{followingID},
+			"X-Message-Key": []string{aggregateKey},
 			"Nats-Msg-Id":   []string{ce.ID},
 		},
 	}
@@ -144,15 +152,20 @@ func (p *Publisher) PublishFollowEvent(
 // PublishUnfollowEvent publishes an unfollow event to user.events as CloudEvents (notification service consumes by type)
 func (p *Publisher) PublishUnfollowEvent(
 	ctx context.Context,
-	followerID, followingID string,
+	eventID, aggregateKey, followerID, followingID string,
+	reciprocalFollowExists *bool,
 ) error {
 	if p.userEventSubject == "" {
 		return nil
 	}
+	now := time.Now()
 	data := UserFollowEventData{
-		FollowerID:          followerID,
-		FollowingID:         followingID,
-		Timestamp:           time.Now().Unix(),
+		EventID:            eventID,
+		AggregateKey:       aggregateKey,
+		FollowerID:         followerID,
+		FollowingID:        followingID,
+		ViewerFollowsActor: reciprocalFollowExists,
+		Timestamp:          now.Unix(),
 	}
 	dataBytes, err := json.Marshal(data)
 	if err != nil {
@@ -162,8 +175,8 @@ func (p *Publisher) PublishUnfollowEvent(
 		SpecVersion: "1.0",
 		Type:        UserEventTypeUnfollowCreated,
 		Source:      UserEventSource,
-		ID:          uuid.New().String(),
-		Time:        time.Now(),
+		ID:          eventID,
+		Time:        now,
 		Data:        dataBytes,
 	}
 	value, err := json.Marshal(ce)
@@ -174,7 +187,7 @@ func (p *Publisher) PublishUnfollowEvent(
 		Subject: p.userEventSubject,
 		Data:    value,
 		Header: nats.Header{
-			"X-Message-Key": []string{followingID},
+			"X-Message-Key": []string{aggregateKey},
 			"Nats-Msg-Id":   []string{ce.ID},
 		},
 	}

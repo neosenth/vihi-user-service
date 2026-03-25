@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -28,13 +29,15 @@ type Publisher interface {
 	PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error
 	PublishFollowEvent(
 		ctx context.Context,
-		followerID, followingID string,
+		eventID, aggregateKey, followerID, followingID string,
 		followerCount int64,
+		reciprocalFollowExists *bool,
 		followerDisplayName, followerUsername, followerAvatarURL string,
 	) error
 	PublishUnfollowEvent(
 		ctx context.Context,
-		followerID, followingID string,
+		eventID, aggregateKey, followerID, followingID string,
+		reciprocalFollowExists *bool,
 	) error
 }
 
@@ -57,19 +60,19 @@ func (s *UserService) getPasswordValidationConfig() *password.ValidationConfig {
 }
 
 type UserService struct {
-	userRepo       repository.UserRepository
-	sessionRepo    repository.SessionRepository
-	sessionCache   repository.SessionCache
-	followRepo     repository.FollowRepository
-	otpRepo        repository.OTPRepository
-	phoneOTPRepo   repository.PhoneOTPRepository
-	blockRepo      repository.BlockRepository
-	jwtManager     *auth.JWTManager
-	googleOAuth    GoogleOAuthProvider
-	natsPublisher  Publisher
-	config         *config.Config
-	s3Client       *s3.Client
-	presignClient  *s3.PresignClient
+	userRepo      repository.UserRepository
+	sessionRepo   repository.SessionRepository
+	sessionCache  repository.SessionCache
+	followRepo    repository.FollowRepository
+	otpRepo       repository.OTPRepository
+	phoneOTPRepo  repository.PhoneOTPRepository
+	blockRepo     repository.BlockRepository
+	jwtManager    *auth.JWTManager
+	googleOAuth   GoogleOAuthProvider
+	natsPublisher Publisher
+	config        *config.Config
+	s3Client      *s3.Client
+	presignClient *s3.PresignClient
 }
 
 func NewUserService(
@@ -87,19 +90,19 @@ func NewUserService(
 	cfg *config.Config,
 ) *UserService {
 	return &UserService{
-		userRepo:       userRepo,
-		sessionRepo:    sessionRepo,
-		sessionCache:   sessionCache,
-		followRepo:     followRepo,
-		otpRepo:        otpRepo,
-		phoneOTPRepo:   phoneOTPRepo,
-		blockRepo:      blockRepo,
-		jwtManager:     jwtManager,
-		googleOAuth:    googleOAuth,
-		natsPublisher:  natsPublisher,
-		s3Client:       s3Client,
-		presignClient:  s3.NewPresignClient(s3Client),
-		config:         cfg,
+		userRepo:      userRepo,
+		sessionRepo:   sessionRepo,
+		sessionCache:  sessionCache,
+		followRepo:    followRepo,
+		otpRepo:       otpRepo,
+		phoneOTPRepo:  phoneOTPRepo,
+		blockRepo:     blockRepo,
+		jwtManager:    jwtManager,
+		googleOAuth:   googleOAuth,
+		natsPublisher: natsPublisher,
+		s3Client:      s3Client,
+		presignClient: s3.NewPresignClient(s3Client),
+		config:        cfg,
 	}
 }
 
@@ -651,46 +654,69 @@ func (s *UserService) FollowUser(ctx context.Context, followerID, followingID uu
 	if err := s.followRepo.Create(ctx, follow); err != nil {
 		return err
 	}
-	if s.natsPublisher != nil {
-		followerCount, _ := s.followRepo.CountFollowers(ctx, followingID)
-		followerDisplayName := ""
-		followerUsername := ""
-		followerAvatarURL := ""
-		if follower, getErr := s.userRepo.GetByID(ctx, followerID); getErr == nil && follower != nil {
-			firstName := ""
-			lastName := ""
-			if follower.FirstName != nil {
-				firstName = strings.TrimSpace(*follower.FirstName)
-			}
-			if follower.LastName != nil {
-				lastName = strings.TrimSpace(*follower.LastName)
-			}
-			followerDisplayName = strings.TrimSpace(firstName + " " + lastName)
-			followerUsername = strings.TrimSpace(follower.Username)
-			if followerDisplayName == "" {
-				followerDisplayName = followerUsername
-			}
-			if follower.AvatarURL != nil {
-				followerAvatarURL = strings.TrimSpace(*follower.AvatarURL)
-			}
-		}
-		_ = s.natsPublisher.PublishFollowEvent(
-			ctx,
-			followerID.String(),
-			followingID.String(),
-			followerCount,
-			followerDisplayName,
-			followerUsername,
-			followerAvatarURL,
-		)
+
+	if s.natsPublisher == nil {
+		return nil
 	}
+
+	followerCount, _ := s.followRepo.CountFollowers(ctx, followingID)
+	followerDisplayName := ""
+	followerUsername := ""
+	followerAvatarURL := ""
+	if follower, getErr := s.userRepo.GetByID(ctx, followerID); getErr == nil && follower != nil {
+		firstName := ""
+		lastName := ""
+		if follower.FirstName != nil {
+			firstName = strings.TrimSpace(*follower.FirstName)
+		}
+		if follower.LastName != nil {
+			lastName = strings.TrimSpace(*follower.LastName)
+		}
+		followerDisplayName = strings.TrimSpace(firstName + " " + lastName)
+		followerUsername = strings.TrimSpace(follower.Username)
+		if followerDisplayName == "" {
+			followerDisplayName = followerUsername
+		}
+		if follower.AvatarURL != nil {
+			followerAvatarURL = strings.TrimSpace(*follower.AvatarURL)
+		}
+	}
+	reciprocalFollowExists := s.followIsFollowing(ctx, followingID, followerID)
+	_ = s.natsPublisher.PublishFollowEvent(
+		ctx,
+		stableFollowEventID("follow", followerID, followingID, follow.CreatedAt),
+		followAggregateKey(followingID, followerID),
+		followerID.String(),
+		followingID.String(),
+		followerCount,
+		reciprocalFollowExists,
+		followerDisplayName,
+		followerUsername,
+		followerAvatarURL,
+	)
 	return nil
 }
 
 func (s *UserService) UnfollowUser(ctx context.Context, followerID, followingID uuid.UUID) error {
-	err := s.followRepo.Delete(ctx, followerID, followingID)
-	if err == nil && s.natsPublisher != nil {
-		_ = s.natsPublisher.PublishUnfollowEvent(ctx, followerID.String(), followingID.String())
+	removedFollow, err := s.followRepo.Delete(ctx, followerID, followingID)
+	if err != nil && !errors.Is(err, errutil.ErrNotFound) {
+		return err
+	}
+
+	if s.natsPublisher != nil && removedFollow != nil {
+		reciprocalFollowExists := s.followIsFollowing(ctx, followingID, followerID)
+		_ = s.natsPublisher.PublishUnfollowEvent(
+			ctx,
+			stableFollowEventID("unfollow", followerID, followingID, removedFollow.CreatedAt),
+			followAggregateKey(followingID, followerID),
+			followerID.String(),
+			followingID.String(),
+			reciprocalFollowExists,
+		)
+	}
+
+	if errors.Is(err, errutil.ErrNotFound) {
+		return nil
 	}
 	return err
 }
@@ -741,6 +767,26 @@ func (s *UserService) IsFollowing(ctx context.Context, followerID, followingID u
 // IsFollowingBatch returns a map of followingID -> true for each ID that followerID follows.
 func (s *UserService) IsFollowingBatch(ctx context.Context, followerID uuid.UUID, followingIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
 	return s.followRepo.IsFollowingBatch(ctx, followerID, followingIDs)
+}
+
+func (s *UserService) followIsFollowing(ctx context.Context, followerID, followingID uuid.UUID) *bool {
+	exists, err := s.followRepo.IsFollowing(ctx, followerID, followingID)
+	if err != nil {
+		return nil
+	}
+	return &exists
+}
+
+func stableFollowEventID(action string, followerID, followingID uuid.UUID, createdAt time.Time) string {
+	seed := fmt.Sprintf("user-follow:%s:%s:%s", action, followerID.String(), followingID.String())
+	if !createdAt.IsZero() {
+		seed = fmt.Sprintf("%s:%d", seed, createdAt.UTC().UnixNano())
+	}
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(seed)).String()
+}
+
+func followAggregateKey(viewerID, actorID uuid.UUID) string {
+	return fmt.Sprintf("follow.received:%s:%s", viewerID.String(), actorID.String())
 }
 
 // normalizePhone normalizes E.164 for comparison (handles optional spaces).
@@ -2408,8 +2454,8 @@ func (s *UserService) BlockUser(ctx context.Context, blockerID, blockedID uuid.U
 	}
 
 	// Also unfollow if following
-	s.followRepo.Delete(ctx, blockerID, blockedID)
-	s.followRepo.Delete(ctx, blockedID, blockerID)
+	_, _ = s.followRepo.Delete(ctx, blockerID, blockedID)
+	_, _ = s.followRepo.Delete(ctx, blockedID, blockerID)
 
 	return nil
 }

@@ -111,6 +111,54 @@ func TestUserHandler_SearchUsers_EmptyQuery(t *testing.T) {
 	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 }
 
+func TestUserHandler_FollowUser_UsesAuthContext(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	actorID := uuid.New()
+	targetID := uuid.New()
+	ctx := middleware.SetUserContext(context.Background(), actorID.String(), models.RoleUser)
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID: actorID, Username: "actor", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}))
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID: targetID, Username: "target", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}))
+
+	req := connect.NewRequest(&userv1.FollowUserRequest{TargetUserId: targetID.String()})
+	resp, err := h.FollowUser(ctx, req)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.True(t, resp.Msg.Success)
+}
+
+func TestUserHandler_FollowUser_MissingAuth(t *testing.T) {
+	h := mustNewUserHandler(t)
+	req := connect.NewRequest(&userv1.FollowUserRequest{TargetUserId: uuid.New().String()})
+	resp, err := h.FollowUser(context.Background(), req)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
+}
+
+func TestUserHandler_UnfollowUser_UsesAuthContext(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	actorID := uuid.New()
+	targetID := uuid.New()
+	ctx := middleware.SetUserContext(context.Background(), actorID.String(), models.RoleUser)
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID: actorID, Username: "actor", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}))
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID: targetID, Username: "target", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}))
+	require.NoError(t, h.service.FollowUser(ctx, actorID, targetID))
+
+	req := connect.NewRequest(&userv1.UnfollowUserRequest{TargetUserId: targetID.String()})
+	resp, err := h.UnfollowUser(ctx, req)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.True(t, resp.Msg.Success)
+}
+
 func TestInternalUserServiceHandler_ValidateToken_Invalid(t *testing.T) {
 	ih := mustNewInternalUserHandler(t)
 	ctx := context.Background()

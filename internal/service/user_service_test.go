@@ -15,6 +15,75 @@ import (
 	"vihi-user-service/pkg/errutil"
 )
 
+type capturedFollowEvent struct {
+	eventID                string
+	aggregateKey           string
+	followerID             string
+	followingID            string
+	followerCount          int64
+	reciprocalFollowExists *bool
+	followerDisplayName    string
+	followerUsername       string
+	followerAvatarURL      string
+}
+
+type capturedUnfollowEvent struct {
+	eventID                string
+	aggregateKey           string
+	followerID             string
+	followingID            string
+	reciprocalFollowExists *bool
+}
+
+type capturingPublisher struct {
+	followEvents   []capturedFollowEvent
+	unfollowEvents []capturedUnfollowEvent
+}
+
+func (p *capturingPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error {
+	return nil
+}
+
+func (p *capturingPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
+	return nil
+}
+
+func (p *capturingPublisher) PublishFollowEvent(
+	ctx context.Context,
+	eventID, aggregateKey, followerID, followingID string,
+	followerCount int64,
+	reciprocalFollowExists *bool,
+	followerDisplayName, followerUsername, followerAvatarURL string,
+) error {
+	p.followEvents = append(p.followEvents, capturedFollowEvent{
+		eventID:                eventID,
+		aggregateKey:           aggregateKey,
+		followerID:             followerID,
+		followingID:            followingID,
+		followerCount:          followerCount,
+		reciprocalFollowExists: reciprocalFollowExists,
+		followerDisplayName:    followerDisplayName,
+		followerUsername:       followerUsername,
+		followerAvatarURL:      followerAvatarURL,
+	})
+	return nil
+}
+
+func (p *capturingPublisher) PublishUnfollowEvent(
+	ctx context.Context,
+	eventID, aggregateKey, followerID, followingID string,
+	reciprocalFollowExists *bool,
+) error {
+	p.unfollowEvents = append(p.unfollowEvents, capturedUnfollowEvent{
+		eventID:                eventID,
+		aggregateKey:           aggregateKey,
+		followerID:             followerID,
+		followingID:            followingID,
+		reciprocalFollowExists: reciprocalFollowExists,
+	})
+	return nil
+}
+
 func TestNewUserService(t *testing.T) {
 	userRepo := NewFakeUserRepo()
 	sessionRepo := NewFakeSessionRepo()
@@ -243,6 +312,55 @@ func TestUserService_SearchUsers_QueryTooShort(t *testing.T) {
 	assert.ErrorIs(t, err, errutil.ErrInvalidArgument)
 }
 
+func TestUserService_FollowUser_PublishesStableEventMetadata(t *testing.T) {
+	publisher := &capturingPublisher{}
+	svc, userRepo := mustNewUserServiceWithPublisher(t, publisher)
+	ctx := context.Background()
+	actor := &models.User{ID: uuid.New(), Username: "actor", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	target := &models.User{ID: uuid.New(), Username: "target", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	require.NoError(t, userRepo.Create(ctx, actor))
+	require.NoError(t, userRepo.Create(ctx, target))
+	require.NoError(t, svc.followRepo.(*FakeFollowRepo).Create(ctx, &models.Follow{FollowerID: target.ID, FollowingID: actor.ID, CreatedAt: time.Now()}))
+
+	require.NoError(t, svc.FollowUser(ctx, actor.ID, target.ID))
+	require.Len(t, publisher.followEvents, 1)
+
+	got := publisher.followEvents[0]
+	assert.NotEmpty(t, got.eventID)
+	assert.Equal(t, "follow.received:"+target.ID.String()+":"+actor.ID.String(), got.aggregateKey)
+	assert.Equal(t, actor.ID.String(), got.followerID)
+	assert.Equal(t, target.ID.String(), got.followingID)
+	require.NotNil(t, got.reciprocalFollowExists)
+	assert.True(t, *got.reciprocalFollowExists)
+
+	require.NoError(t, svc.FollowUser(ctx, actor.ID, target.ID))
+	require.Len(t, publisher.followEvents, 2)
+	assert.Equal(t, publisher.followEvents[0].eventID, publisher.followEvents[1].eventID)
+}
+
+func TestUserService_UnfollowUser_PublishesStableEventMetadata(t *testing.T) {
+	publisher := &capturingPublisher{}
+	svc, userRepo := mustNewUserServiceWithPublisher(t, publisher)
+	ctx := context.Background()
+	actor := &models.User{ID: uuid.New(), Username: "actor", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	target := &models.User{ID: uuid.New(), Username: "target", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	require.NoError(t, userRepo.Create(ctx, actor))
+	require.NoError(t, userRepo.Create(ctx, target))
+	require.NoError(t, svc.followRepo.(*FakeFollowRepo).Create(ctx, &models.Follow{FollowerID: actor.ID, FollowingID: target.ID, CreatedAt: time.Now()}))
+	require.NoError(t, svc.followRepo.(*FakeFollowRepo).Create(ctx, &models.Follow{FollowerID: target.ID, FollowingID: actor.ID, CreatedAt: time.Now()}))
+
+	require.NoError(t, svc.UnfollowUser(ctx, actor.ID, target.ID))
+	require.Len(t, publisher.unfollowEvents, 1)
+
+	got := publisher.unfollowEvents[0]
+	assert.NotEmpty(t, got.eventID)
+	assert.Equal(t, "follow.received:"+target.ID.String()+":"+actor.ID.String(), got.aggregateKey)
+	assert.Equal(t, actor.ID.String(), got.followerID)
+	assert.Equal(t, target.ID.String(), got.followingID)
+	require.NotNil(t, got.reciprocalFollowExists)
+	assert.True(t, *got.reciprocalFollowExists)
+}
+
 func mustNewUserService(t *testing.T) *UserService {
 	t.Helper()
 	userRepo := NewFakeUserRepo()
@@ -259,6 +377,24 @@ func mustNewUserService(t *testing.T) *UserService {
 		userRepo, sessionRepo, sessionCache, followRepo, otpRepo, phoneOTPRepo, blockRepo,
 		jwtManager, &MockGoogleOAuth{}, &MockPublisher{}, s3Client, cfg,
 	)
+}
+
+func mustNewUserServiceWithPublisher(t *testing.T, publisher Publisher) (*UserService, *FakeUserRepo) {
+	t.Helper()
+	userRepo := NewFakeUserRepo()
+	sessionRepo := NewFakeSessionRepo()
+	sessionCache := NewFakeSessionCache()
+	followRepo := NewFakeFollowRepo(userRepo)
+	otpRepo := NewFakeOTPRepo()
+	phoneOTPRepo := NewFakePhoneOTPRepo()
+	blockRepo := NewFakeBlockRepo(userRepo)
+	jwtManager := auth.NewJWTManager("test-jwt-secret-32-chars-long!!", 15*time.Minute, 7*24*time.Hour)
+	cfg := DefaultTestConfig()
+	s3Client := s3.New(s3.Options{Region: "us-east-1"})
+	return NewUserService(
+		userRepo, sessionRepo, sessionCache, followRepo, otpRepo, phoneOTPRepo, blockRepo,
+		jwtManager, &MockGoogleOAuth{}, publisher, s3Client, cfg,
+	), userRepo
 }
 
 func strPtr(s string) *string { return &s }

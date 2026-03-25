@@ -14,7 +14,7 @@ import (
 
 type FollowRepository interface {
 	Create(ctx context.Context, follow *models.Follow) error
-	Delete(ctx context.Context, followerID, followingID uuid.UUID) error
+	Delete(ctx context.Context, followerID, followingID uuid.UUID) (*models.Follow, error)
 	GetFollowers(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, error)
 	GetFollowing(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, error)
 	IsFollowing(ctx context.Context, followerID, followingID uuid.UUID) (bool, error)
@@ -32,29 +32,52 @@ func NewFollowRepository(db *sql.DB) FollowRepository {
 }
 
 func (r *followRepository) Create(ctx context.Context, follow *models.Follow) error {
-	query := `
+	insertQuery := `
 		INSERT INTO follows (follower_id, following_id, created_at)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (follower_id, following_id) DO NOTHING
+		RETURNING created_at
 	`
-	_, err := r.db.ExecContext(ctx, query, follow.FollowerID, follow.FollowingID, time.Now())
-	return err
+	var createdAt time.Time
+	err := r.db.QueryRowContext(ctx, insertQuery, follow.FollowerID, follow.FollowingID, follow.CreatedAt).Scan(&createdAt)
+	if err == nil {
+		follow.CreatedAt = createdAt
+		return nil
+	}
+	if err != sql.ErrNoRows {
+		return err
+	}
+
+	selectQuery := `
+		SELECT created_at
+		FROM follows
+		WHERE follower_id = $1 AND following_id = $2
+	`
+	if err := r.db.QueryRowContext(ctx, selectQuery, follow.FollowerID, follow.FollowingID).Scan(&createdAt); err != nil {
+		return err
+	}
+	follow.CreatedAt = createdAt
+	return nil
 }
 
-func (r *followRepository) Delete(ctx context.Context, followerID, followingID uuid.UUID) error {
-	query := `DELETE FROM follows WHERE follower_id = $1 AND following_id = $2`
-	result, err := r.db.ExecContext(ctx, query, followerID, followingID)
-	if err != nil {
-		return err
+func (r *followRepository) Delete(ctx context.Context, followerID, followingID uuid.UUID) (*models.Follow, error) {
+	query := `
+		DELETE FROM follows
+		WHERE follower_id = $1 AND following_id = $2
+		RETURNING created_at
+	`
+	var createdAt time.Time
+	if err := r.db.QueryRowContext(ctx, query, followerID, followingID).Scan(&createdAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, errutil.ErrNotFound
+		}
+		return nil, err
 	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rowsAffected == 0 {
-		return errutil.ErrNotFound
-	}
-	return nil
+	return &models.Follow{
+		FollowerID:  followerID,
+		FollowingID: followingID,
+		CreatedAt:   createdAt,
+	}, nil
 }
 
 func (r *followRepository) GetFollowers(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, error) {
