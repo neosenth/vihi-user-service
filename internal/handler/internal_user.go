@@ -12,21 +12,24 @@ import (
 	"github.com/google/uuid"
 
 	"vihi-user-service/internal/config"
+	"vihi-user-service/internal/presence"
 	"vihi-user-service/internal/service"
 	"vihi-user-service/pkg/errutil"
 )
 
 // InternalUserServiceHandler implements the InternalUserService RPC handlers.
 type InternalUserServiceHandler struct {
-	service *service.UserService
-	config  *config.Config
+	service         *service.UserService
+	presenceService *presence.Service
+	config          *config.Config
 }
 
 // NewInternalUserServiceHandler creates a new internal user service handler.
-func NewInternalUserServiceHandler(svc *service.UserService, cfg *config.Config) *InternalUserServiceHandler {
+func NewInternalUserServiceHandler(svc *service.UserService, presenceService *presence.Service, cfg *config.Config) *InternalUserServiceHandler {
 	return &InternalUserServiceHandler{
-		service: svc,
-		config:  cfg,
+		service:         svc,
+		presenceService: presenceService,
+		config:          cfg,
 	}
 }
 
@@ -253,5 +256,31 @@ func (h *InternalUserServiceHandler) GetFollowing(
 			HasNext:     page < totalPages,
 			HasPrevious: page > 1,
 		},
+	}), nil
+}
+
+func (h *InternalUserServiceHandler) GetPresenceEntries(
+	ctx context.Context,
+	req *connect.Request[userv1.GetPresenceEntriesRequest],
+) (*connect.Response[userv1.GetPresenceEntriesResponse], error) {
+	presenceService, err := presenceServiceOrError(ctx, h.presenceService)
+	if err != nil {
+		return nil, err
+	}
+	userIDs, err := parsePresenceUserIDs(req.Msg.GetUserIds())
+	if err != nil {
+		return nil, err
+	}
+	entries, err := presenceService.GetRawPresenceEntries(ctx, userIDs)
+	if err != nil {
+		return nil, errutil.NewInternalError(ctx, err.Error())
+	}
+
+	protoEntries := make([]*userv1.PresenceEntry, 0, len(entries))
+	for _, entry := range entries {
+		protoEntries = append(protoEntries, presenceEntryToProto(entry))
+	}
+	return connect.NewResponse(&userv1.GetPresenceEntriesResponse{
+		Entries: protoEntries,
 	}), nil
 }

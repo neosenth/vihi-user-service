@@ -14,6 +14,7 @@ import (
 	"vihi-user-service/internal/config"
 	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/models"
+	"vihi-user-service/internal/presence"
 	"vihi-user-service/internal/service"
 	"vihi-user-service/pkg/errutil"
 
@@ -24,15 +25,17 @@ import (
 // UserHandler implements the UserService gRPC service.
 // It coordinates between the incoming transport layer (ConnectRPC) and the internal business logic (service layer).
 type UserHandler struct {
-	service *service.UserService
-	config  *config.Config
+	service         *service.UserService
+	presenceService *presence.Service
+	config          *config.Config
 }
 
 // NewUserHandler creates a new instance of UserHandler with the provided service and configuration.
-func NewUserHandler(service *service.UserService, cfg *config.Config) *UserHandler {
+func NewUserHandler(service *service.UserService, presenceService *presence.Service, cfg *config.Config) *UserHandler {
 	return &UserHandler{
-		service: service,
-		config:  cfg,
+		service:         service,
+		presenceService: presenceService,
+		config:          cfg,
 	}
 }
 

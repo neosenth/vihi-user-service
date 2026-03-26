@@ -259,7 +259,7 @@ func mustNewUserHandlerWithFakes(t *testing.T) (*UserHandler, *service.FakeUserR
 	t.Helper()
 	cfg := service.DefaultTestConfig()
 	svc, userRepo := mustNewUserServiceForHandlerWithFakes(t, cfg)
-	return NewUserHandler(svc, cfg), userRepo
+	return NewUserHandler(svc, nil, cfg), userRepo
 }
 
 func mustNewInternalUserHandler(t *testing.T) *InternalUserServiceHandler {
@@ -271,7 +271,7 @@ func mustNewInternalUserHandlerWithFakes(t *testing.T) (*InternalUserServiceHand
 	t.Helper()
 	cfg := service.DefaultTestConfig()
 	svc, userRepo := mustNewUserServiceForHandlerWithFakes(t, cfg)
-	return NewInternalUserServiceHandler(svc, cfg), userRepo
+	return NewInternalUserServiceHandler(svc, nil, cfg), userRepo
 }
 
 func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*service.UserService, *service.FakeUserRepo) {
