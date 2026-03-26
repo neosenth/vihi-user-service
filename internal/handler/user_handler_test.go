@@ -207,6 +207,48 @@ func TestInternalUserServiceHandler_SearchUsers_EmptyQuery(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
+func TestInternalUserServiceHandler_GetFollowers_InvalidUUID(t *testing.T) {
+	ih := mustNewInternalUserHandler(t)
+	ctx := context.Background()
+	req := connect.NewRequest(&userv1.GetFollowersRequest{UserId: "bad"})
+	resp, err := ih.GetFollowers(ctx, req)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+func TestInternalUserServiceHandler_GetFollowers_ReturnsFollowers(t *testing.T) {
+	ih, userRepo := mustNewInternalUserHandlerWithFakes(t)
+	ctx := context.Background()
+
+	targetID := uuid.New()
+	followerID := uuid.New()
+
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:        targetID,
+		Username:  "target",
+		Role:      models.RoleUser,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}))
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:        followerID,
+		Username:  "follower",
+		Role:      models.RoleUser,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}))
+	require.NoError(t, ih.service.FollowUser(ctx, followerID, targetID))
+
+	resp, err := ih.GetFollowers(ctx, connect.NewRequest(&userv1.GetFollowersRequest{
+		UserId: targetID.String(),
+	}))
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Len(t, resp.Msg.Followers, 1)
+	assert.Equal(t, followerID.String(), resp.Msg.Followers[0].Id)
+}
+
 func mustNewUserHandler(t *testing.T) *UserHandler {
 	h, _ := mustNewUserHandlerWithFakes(t)
 	return h
@@ -221,10 +263,15 @@ func mustNewUserHandlerWithFakes(t *testing.T) (*UserHandler, *service.FakeUserR
 }
 
 func mustNewInternalUserHandler(t *testing.T) *InternalUserServiceHandler {
+	h, _ := mustNewInternalUserHandlerWithFakes(t)
+	return h
+}
+
+func mustNewInternalUserHandlerWithFakes(t *testing.T) (*InternalUserServiceHandler, *service.FakeUserRepo) {
 	t.Helper()
 	cfg := service.DefaultTestConfig()
-	svc, _ := mustNewUserServiceForHandlerWithFakes(t, cfg)
-	return NewInternalUserServiceHandler(svc, cfg)
+	svc, userRepo := mustNewUserServiceForHandlerWithFakes(t, cfg)
+	return NewInternalUserServiceHandler(svc, cfg), userRepo
 }
 
 func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*service.UserService, *service.FakeUserRepo) {

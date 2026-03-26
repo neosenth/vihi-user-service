@@ -164,6 +164,52 @@ func (h *InternalUserServiceHandler) SearchUsers(
 	}), nil
 }
 
+// GetFollowers returns users following the given user_id (service-to-service only).
+func (h *InternalUserServiceHandler) GetFollowers(
+	ctx context.Context,
+	req *connect.Request[userv1.GetFollowersRequest],
+) (*connect.Response[userv1.GetFollowersResponse], error) {
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	page := int32(1)
+	pageSize := int32(h.config.Service.DefaultPageSize)
+	if req.Msg.Pagination != nil {
+		if req.Msg.Pagination.Page > 0 {
+			page = req.Msg.Pagination.Page
+		}
+		if req.Msg.Pagination.PageSize > 0 {
+			pageSize = req.Msg.Pagination.PageSize
+		}
+	}
+	if pageSize > int32(h.config.Service.MaxPageSize) {
+		pageSize = int32(h.config.Service.MaxPageSize)
+	}
+	limit := int(pageSize)
+	offset := int((page - 1) * pageSize)
+	users, total, err := h.service.GetFollowers(ctx, userID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	protoUsers := make([]*userv1.PublicUser, len(users))
+	for i, u := range users {
+		protoUsers[i] = toPublicUser(u)
+	}
+	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
+	return connect.NewResponse(&userv1.GetFollowersResponse{
+		Followers: protoUsers,
+		Pagination: &commonv1.PaginationResponse{
+			Page:        page,
+			PageSize:    pageSize,
+			TotalItems:  total,
+			TotalPages:  totalPages,
+			HasNext:     page < totalPages,
+			HasPrevious: page > 1,
+		},
+	}), nil
+}
+
 // GetFollowing returns users whom the given user_id is following (service-to-service only).
 func (h *InternalUserServiceHandler) GetFollowing(
 	ctx context.Context,
