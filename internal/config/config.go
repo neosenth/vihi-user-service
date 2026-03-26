@@ -17,8 +17,8 @@ type RateLimitConfig struct {
 }
 
 type NATSConfig struct {
-	Servers        []string
-	AuthToken      string
+	Servers          []string
+	AuthToken        string
 	EmailSubject     string
 	SMSSubject       string
 	UserEventSubject string // user events (follow, etc.) for notification and other consumers
@@ -32,9 +32,13 @@ type StorageConfig struct {
 }
 
 type ServerConfig struct {
-	Port            string
-	Host            string
-	ShutdownTimeout time.Duration
+	Port              string
+	Host              string
+	ReadHeaderTimeout time.Duration
+	ReadTimeout       time.Duration
+	WriteTimeout      time.Duration
+	IdleTimeout       time.Duration
+	ShutdownTimeout   time.Duration
 }
 
 type DatabaseConfig struct {
@@ -178,9 +182,13 @@ func Load() *Config {
 
 	cfg := &Config{
 		Server: ServerConfig{
-			Port:            getEnv("PORT", "8001"),
-			Host:            getEnv("HOST", "0.0.0.0"),
-			ShutdownTimeout: getEnvAsDuration("SHUTDOWN_TIMEOUT", 10*time.Second),
+			Port:              getEnv("PORT", "8001"),
+			Host:              getEnv("HOST", "0.0.0.0"),
+			ReadHeaderTimeout: getEnvAsDuration("SERVER_READ_HEADER_TIMEOUT", 30*time.Second),
+			ReadTimeout:       getEnvAsDuration("SERVER_READ_TIMEOUT", 0),
+			WriteTimeout:      getEnvAsDuration("SERVER_WRITE_TIMEOUT", 0),
+			IdleTimeout:       getEnvAsDuration("SERVER_IDLE_TIMEOUT", 30*time.Minute),
+			ShutdownTimeout:   getEnvAsDuration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		},
 		Database: DatabaseConfig{
 			URL:             databaseURL,
@@ -344,12 +352,13 @@ func Load() *Config {
 
 	// Initialize Internal Endpoints (service-to-service only, NOT accessible via gateway)
 	cfg.Service.InternalEndpoints = map[string]bool{
-		"/user.v1.InternalUserService/ValidateToken":     true, // Gateway JWT validation
-		"/user.v1.InternalUserService/GetUser":           true, // Service-to-service user lookup
-		"/user.v1.InternalUserService/GetUsersBatch":     true, // Batch user lookup
-		"/user.v1.InternalUserService/GetUserByUsername": true, // Lookup by username
-		"/user.v1.InternalUserService/SearchUsers":       true, // Search users
-		"/user.v1.InternalUserService/GetFollowing":      true, // Following list (e.g. feed service for following feed)
+		"/user.v1.InternalUserService/ValidateToken":          true, // Gateway JWT validation
+		"/user.v1.InternalUserService/GetUser":                true, // Service-to-service user lookup
+		"/user.v1.InternalUserService/GetUsersBatch":          true, // Batch user lookup
+		"/user.v1.InternalUserService/GetUserByUsername":      true, // Lookup by username
+		"/user.v1.InternalUserService/SearchUsers":            true, // Search users
+		"/user.v1.InternalUserService/GetFollowing":           true, // Following list (e.g. feed service for following feed)
+		"/user.v1.InternalPresenceService/GetPresenceEntries": true, // Raw presence lookup for backend workflows
 	}
 
 	return cfg

@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 
 	"connectrpc.com/connect"
@@ -30,106 +31,122 @@ const (
 	HeaderClientIP = "X-Client-IP" // Real client IP address (set by gateway after proper extraction)
 )
 
+type AuthInterceptor struct {
+	cfg *config.Config
+}
+
 // NewAuthInterceptor creates a Connect interceptor that validates
 // authentication headers from the gateway for protected endpoints.
 // All endpoints are protected by default unless explicitly listed as public in config.
 // Also enforces role-based access control for admin endpoints.
-func NewAuthInterceptor(cfg *config.Config) connect.UnaryInterceptorFunc {
-	interceptor := func(next connect.UnaryFunc) connect.UnaryFunc {
-		return connect.UnaryFunc(func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			procedure := req.Spec().Procedure
+func NewAuthInterceptor(cfg *config.Config) connect.Interceptor {
+	return &AuthInterceptor{cfg: cfg}
+}
 
-			// Check if this is a public endpoint (from config)
-			if cfg.Service.PublicEndpoints[procedure] {
-				// Public endpoint - allow through without auth
-				return next(ctx, req)
-			}
-
-			// Check if this is an internal-only endpoint (service-to-service only)
-			if cfg.Service.InternalEndpoints[procedure] {
-				// Internal endpoint - validate service header
-				serviceName := req.Header().Get(HeaderServiceName)
-				if serviceName == "" {
-					return nil, connect.NewError(
-						connect.CodePermissionDenied,
-						errors.New("internal endpoint - service header required"),
-					)
-				}
-
-				// Block if request has gateway auth headers (means it came via gateway routing)
-				// Gateway auth headers indicate the request was routed through the gateway
-				// Internal endpoints should only be accessible via direct service-to-service calls
-				userID := req.Header().Get(HeaderUserID)
-				authenticated := req.Header().Get(HeaderAuthenticated)
-				if userID != "" || authenticated != "" {
-					return nil, connect.NewError(
-						connect.CodePermissionDenied,
-						errors.New("internal endpoint - cannot be accessed via gateway"),
-					)
-				}
-
-				// Internal endpoint - skip user authentication
-				// Service-to-service calls don't need user context
-				return next(ctx, req)
-			}
-
-			// All other endpoints require user authentication via gateway
-			// Check for gateway auth headers
-			userID := req.Header().Get(HeaderUserID)
-			if userID == "" {
-				return nil, connect.NewError(
-					connect.CodeUnauthenticated,
-					errors.New("authentication required"),
-				)
-			}
-
-			// Check the authenticated flag set by gateway
-			authenticated := req.Header().Get(HeaderAuthenticated)
-			if authenticated != "true" {
-				return nil, connect.NewError(
-					connect.CodeUnauthenticated,
-					errors.New("authentication required"),
-				)
-			}
-
-			// Get user role from gateway header (defaults to "user" if not set)
-			role := req.Header().Get(HeaderUserRole)
-			if role == "" || !models.IsValidRole(role) {
-				role = models.RoleUser
-			}
-
-			// Check role-based access for admin endpoints
-			if requiredRoles, isAdminEndpoint := cfg.Service.AdminEndpoints[procedure]; isAdminEndpoint {
-				if !slices.Contains(requiredRoles, role) {
-					return nil, connect.NewError(
-						connect.CodePermissionDenied,
-						errors.New("insufficient permissions: admin access required"),
-					)
-				}
-			}
-
-			// Add user ID to context for use in handlers
-			ctx = contextutil.WithUserID(ctx, userID)
-
-			// Add role to context for use in handlers
-			ctx = SetUserContext(ctx, userID, role)
-
-			// Add username to context if provided
-			username := req.Header().Get(HeaderUserUsername)
-			if username != "" {
-				ctx = contextutil.WithUserUsername(ctx, username)
-			}
-
-			// Add client IP to context if provided by gateway
-			clientIP := req.Header().Get(HeaderClientIP)
-			if clientIP != "" {
-				ctx = contextutil.WithClientIP(ctx, clientIP)
-			}
-
-			return next(ctx, req)
-		})
+func (i *AuthInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		nextCtx, err := i.authorizeUnary(ctx, req.Spec().Procedure, req.Header())
+		if err != nil {
+			return nil, err
+		}
+		return next(nextCtx, req)
 	}
-	return connect.UnaryInterceptorFunc(interceptor)
+}
+
+func (i *AuthInterceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return next
+}
+
+func (i *AuthInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+		nextCtx, err := i.authorizeStreaming(ctx, conn.Spec().Procedure, conn.RequestHeader())
+		if err != nil {
+			return err
+		}
+		return next(nextCtx, conn)
+	}
+}
+
+func (i *AuthInterceptor) authorizeUnary(ctx context.Context, procedure string, header http.Header) (context.Context, error) {
+	return i.authorize(ctx, procedure, header.Get)
+}
+
+func (i *AuthInterceptor) authorizeStreaming(ctx context.Context, procedure string, header http.Header) (context.Context, error) {
+	return i.authorize(ctx, procedure, header.Get)
+}
+
+func (i *AuthInterceptor) authorize(ctx context.Context, procedure string, headerGet func(string) string) (context.Context, error) {
+	// Check if this is a public endpoint (from config)
+	if i.cfg.Service.PublicEndpoints[procedure] {
+		return ctx, nil
+	}
+
+	// Check if this is an internal-only endpoint (service-to-service only)
+	if i.cfg.Service.InternalEndpoints[procedure] {
+		serviceName := headerGet(HeaderServiceName)
+		if serviceName == "" {
+			return nil, connect.NewError(
+				connect.CodePermissionDenied,
+				errors.New("internal endpoint - service header required"),
+			)
+		}
+
+		userID := headerGet(HeaderUserID)
+		authenticated := headerGet(HeaderAuthenticated)
+		if userID != "" || authenticated != "" {
+			return nil, connect.NewError(
+				connect.CodePermissionDenied,
+				errors.New("internal endpoint - cannot be accessed via gateway"),
+			)
+		}
+
+		return ctx, nil
+	}
+
+	userID := headerGet(HeaderUserID)
+	if userID == "" {
+		return nil, connect.NewError(
+			connect.CodeUnauthenticated,
+			errors.New("authentication required"),
+		)
+	}
+
+	authenticated := headerGet(HeaderAuthenticated)
+	if authenticated != "true" {
+		return nil, connect.NewError(
+			connect.CodeUnauthenticated,
+			errors.New("authentication required"),
+		)
+	}
+
+	role := headerGet(HeaderUserRole)
+	if role == "" || !models.IsValidRole(role) {
+		role = models.RoleUser
+	}
+
+	if requiredRoles, isAdminEndpoint := i.cfg.Service.AdminEndpoints[procedure]; isAdminEndpoint {
+		if !slices.Contains(requiredRoles, role) {
+			return nil, connect.NewError(
+				connect.CodePermissionDenied,
+				errors.New("insufficient permissions: admin access required"),
+			)
+		}
+	}
+
+	ctx = contextutil.WithUserID(ctx, userID)
+	ctx = SetUserContext(ctx, userID, role)
+
+	username := headerGet(HeaderUserUsername)
+	if username != "" {
+		ctx = contextutil.WithUserUsername(ctx, username)
+	}
+
+	clientIP := headerGet(HeaderClientIP)
+	if clientIP != "" {
+		ctx = contextutil.WithClientIP(ctx, clientIP)
+	}
+
+	return ctx, nil
 }
 
 // IsPublicEndpoint checks if an endpoint is public (doesn't require auth)

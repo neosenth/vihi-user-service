@@ -26,6 +26,7 @@ import (
 	"vihi-user-service/internal/config"
 	"vihi-user-service/internal/handler"
 	"vihi-user-service/internal/middleware"
+	"vihi-user-service/internal/presence"
 	"vihi-user-service/internal/repository"
 	"vihi-user-service/internal/service"
 	"vihi-user-service/pkg/auth"
@@ -122,6 +123,9 @@ func main() {
 	otpRepo := repository.NewOTPRepository(db)
 	phoneOTPRepo := repository.NewPhoneOTPRepository(db)
 	blockRepo := repository.NewBlockRepository(db)
+	presenceRepo := presence.NewRepository(db)
+	presenceHub := presence.NewHub()
+	presenceService := presence.NewService(presenceRepo, presenceHub, redisClient, cfg.Redis.KeyPrefix)
 
 	// Initialize JWT Manager
 	jwtManager := auth.NewJWTManager(cfg.Auth.JWTSecret, cfg.Auth.AccessTokenExpiry, cfg.Auth.RefreshTokenExpiry)
@@ -200,6 +204,11 @@ func main() {
 		s3Client,
 		cfg,
 	)
+	userService.SetPresenceHooks(presenceService)
+
+	serviceCtx, serviceCancel := context.WithCancel(context.Background())
+	defer serviceCancel()
+	presenceService.Start(serviceCtx)
 
 	// Initialize Interceptors
 	interceptors := []connect.Interceptor{
@@ -213,6 +222,10 @@ func main() {
 		handler.NewUserHandler(userService, cfg),
 		connect.WithInterceptors(interceptors...),
 	)
+	presencePath, presenceH := userv1connect.NewPresenceServiceHandler(
+		handler.NewPresenceHandler(presenceService),
+		connect.WithInterceptors(interceptors...),
+	)
 
 	// Create Internal User Service Handler (service-to-service only)
 	internalUserHandler := handler.NewInternalUserServiceHandler(userService, cfg)
@@ -220,15 +233,23 @@ func main() {
 		internalUserHandler,
 		connect.WithInterceptors(interceptors...),
 	)
+	internalPresencePath, internalPresenceH := userv1connect.NewInternalPresenceServiceHandler(
+		handler.NewInternalPresenceHandler(presenceService),
+		connect.WithInterceptors(interceptors...),
+	)
 
 	// Register reflection service on gRPC (both public and internal for service discovery)
 	reflector := grpcreflect.NewStaticReflector(
 		userv1connect.UserServiceName,
+		userv1connect.PresenceServiceName,
 		userv1connect.InternalUserServiceName,
+		userv1connect.InternalPresenceServiceName,
 	)
 	mux := http.NewServeMux()
 	mux.Handle(path, userH)
+	mux.Handle(presencePath, presenceH)
 	mux.Handle(internalPath, internalH)
+	mux.Handle(internalPresencePath, internalPresenceH)
 
 	// Enable reflection if configured
 	if cfg.Service.EnableReflection {
@@ -254,10 +275,11 @@ func main() {
 	srv := &http.Server{
 		Addr: addr,
 		// Wrapper for h2c to support HTTP/2 over cleartext
-		Handler:      h2c.NewHandler(mux, &http2.Server{}),
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 10 * time.Second,
-		IdleTimeout:  120 * time.Second,
+		Handler:           h2c.NewHandler(mux, &http2.Server{}),
+		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+		ReadTimeout:       cfg.Server.ReadTimeout,
+		WriteTimeout:      cfg.Server.WriteTimeout,
+		IdleTimeout:       cfg.Server.IdleTimeout,
 	}
 
 	// Start background cleanup goroutine for expired sessions and OTPs
@@ -300,6 +322,7 @@ func main() {
 
 	// Stop cleanup ticker
 	cleanupTicker.Stop()
+	serviceCancel()
 
 	log.Println("Server exiting")
 }

@@ -41,6 +41,10 @@ type Publisher interface {
 	) error
 }
 
+type PresenceHooks interface {
+	InvalidateUsers(ctx context.Context, userIDs ...uuid.UUID)
+}
+
 // GoogleOAuthProvider is the interface for Google OAuth (allows mocking in tests).
 type GoogleOAuthProvider interface {
 	VerifyIDToken(ctx context.Context, idToken string) (*google.GoogleTokenClaims, error)
@@ -73,6 +77,7 @@ type UserService struct {
 	config        *config.Config
 	s3Client      *s3.Client
 	presignClient *s3.PresignClient
+	presenceHooks PresenceHooks
 }
 
 func NewUserService(
@@ -104,6 +109,10 @@ func NewUserService(
 		presignClient: s3.NewPresignClient(s3Client),
 		config:        cfg,
 	}
+}
+
+func (s *UserService) SetPresenceHooks(hooks PresenceHooks) {
+	s.presenceHooks = hooks
 }
 
 // User CRUD operations
@@ -694,6 +703,7 @@ func (s *UserService) FollowUser(ctx context.Context, followerID, followingID uu
 		followerUsername,
 		followerAvatarURL,
 	)
+	s.invalidatePresenceUsers(ctx, followerID, followingID)
 	return nil
 }
 
@@ -714,6 +724,7 @@ func (s *UserService) UnfollowUser(ctx context.Context, followerID, followingID 
 			reciprocalFollowExists,
 		)
 	}
+	s.invalidatePresenceUsers(ctx, followerID, followingID)
 
 	if errors.Is(err, errutil.ErrNotFound) {
 		return nil
@@ -2456,12 +2467,17 @@ func (s *UserService) BlockUser(ctx context.Context, blockerID, blockedID uuid.U
 	// Also unfollow if following
 	_, _ = s.followRepo.Delete(ctx, blockerID, blockedID)
 	_, _ = s.followRepo.Delete(ctx, blockedID, blockerID)
+	s.invalidatePresenceUsers(ctx, blockerID, blockedID)
 
 	return nil
 }
 
 func (s *UserService) UnblockUser(ctx context.Context, blockerID, blockedID uuid.UUID) error {
-	return s.blockRepo.Delete(ctx, blockerID, blockedID)
+	if err := s.blockRepo.Delete(ctx, blockerID, blockedID); err != nil {
+		return err
+	}
+	s.invalidatePresenceUsers(ctx, blockerID, blockedID)
+	return nil
 }
 
 func (s *UserService) GetBlockedUsers(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, int64, error) {
@@ -2494,6 +2510,13 @@ func (s *UserService) UpdateUserRole(ctx context.Context, targetUserID uuid.UUID
 	}
 
 	return s.userRepo.GetByID(ctx, targetUserID)
+}
+
+func (s *UserService) invalidatePresenceUsers(ctx context.Context, userIDs ...uuid.UUID) {
+	if s.presenceHooks == nil {
+		return
+	}
+	s.presenceHooks.InvalidateUsers(ctx, userIDs...)
 }
 
 func (s *UserService) BanUser(ctx context.Context, targetUserID, bannedBy uuid.UUID, reason string, until *time.Time) (*models.User, error) {
