@@ -123,6 +123,8 @@ func main() {
 	otpRepo := repository.NewOTPRepository(db)
 	phoneOTPRepo := repository.NewPhoneOTPRepository(db)
 	blockRepo := repository.NewBlockRepository(db)
+	supportTicketRepo := repository.NewSupportTicketRepository(db)
+	supportUploadCache := repository.NewSupportUploadSessionCache(redisClient, cfg.Redis.KeyPrefix)
 	presenceRepo := presence.NewRepository(db)
 	presenceHub := presence.NewHub()
 	presenceService := presence.NewService(presenceRepo, presenceHub, redisClient, cfg.Redis.KeyPrefix)
@@ -205,6 +207,7 @@ func main() {
 		cfg,
 	)
 	userService.SetPresenceHooks(presenceService)
+	userService.SetSupportTicketDependencies(supportTicketRepo, supportUploadCache)
 
 	serviceCtx, serviceCancel := context.WithCancel(context.Background())
 	defer serviceCancel()

@@ -1142,3 +1142,121 @@ func (f *FakeBlockRepo) CountBlocked(ctx context.Context, blockerID uuid.UUID) (
 	defer f.mu.RUnlock()
 	return int64(len(f.blocker[blockerID])), nil
 }
+
+type FakeSupportTicketRepo struct {
+	mu          sync.RWMutex
+	tickets     map[uuid.UUID]*models.SupportTicket
+	attachments map[uuid.UUID][]*models.SupportTicketAttachment
+}
+
+func NewFakeSupportTicketRepo() *FakeSupportTicketRepo {
+	return &FakeSupportTicketRepo{
+		tickets:     make(map[uuid.UUID]*models.SupportTicket),
+		attachments: make(map[uuid.UUID][]*models.SupportTicketAttachment),
+	}
+}
+
+func (f *FakeSupportTicketRepo) Create(ctx context.Context, ticket *models.SupportTicket, attachments []*models.SupportTicketAttachment) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	ticketCopy := *ticket
+	f.tickets[ticket.ID] = &ticketCopy
+
+	cloned := make([]*models.SupportTicketAttachment, 0, len(attachments))
+	for _, attachment := range attachments {
+		if attachment == nil {
+			continue
+		}
+		copyAttachment := *attachment
+		cloned = append(cloned, &copyAttachment)
+	}
+	f.attachments[ticket.ID] = cloned
+	return nil
+}
+
+func (f *FakeSupportTicketRepo) Get(ticketID uuid.UUID) (*models.SupportTicket, []*models.SupportTicketAttachment) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+
+	ticket := f.tickets[ticketID]
+	if ticket == nil {
+		return nil, nil
+	}
+	ticketCopy := *ticket
+	attachments := f.attachments[ticketID]
+	attachmentCopies := make([]*models.SupportTicketAttachment, 0, len(attachments))
+	for _, attachment := range attachments {
+		if attachment == nil {
+			continue
+		}
+		copyAttachment := *attachment
+		attachmentCopies = append(attachmentCopies, &copyAttachment)
+	}
+	return &ticketCopy, attachmentCopies
+}
+
+type FakeSupportUploadSessionCache struct {
+	mu                   sync.RWMutex
+	sessions             map[string]*models.SupportAttachmentUploadSession
+	confirmedAttachments map[string]*models.ConfirmedSupportAttachment
+}
+
+func NewFakeSupportUploadSessionCache() *FakeSupportUploadSessionCache {
+	return &FakeSupportUploadSessionCache{
+		sessions:             make(map[string]*models.SupportAttachmentUploadSession),
+		confirmedAttachments: make(map[string]*models.ConfirmedSupportAttachment),
+	}
+}
+
+func (f *FakeSupportUploadSessionCache) Set(ctx context.Context, session *models.SupportAttachmentUploadSession, ttl time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	copySession := *session
+	f.sessions[session.UploadID] = &copySession
+	return nil
+}
+
+func (f *FakeSupportUploadSessionCache) Get(ctx context.Context, uploadID string) (*models.SupportAttachmentUploadSession, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	session, ok := f.sessions[uploadID]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	copySession := *session
+	return &copySession, nil
+}
+
+func (f *FakeSupportUploadSessionCache) Delete(ctx context.Context, uploadID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.sessions, uploadID)
+	return nil
+}
+
+func (f *FakeSupportUploadSessionCache) SetConfirmedAttachment(ctx context.Context, attachment *models.ConfirmedSupportAttachment, ttl time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	copyAttachment := *attachment
+	f.confirmedAttachments[attachment.MediaURL] = &copyAttachment
+	return nil
+}
+
+func (f *FakeSupportUploadSessionCache) GetConfirmedAttachment(ctx context.Context, mediaURL string) (*models.ConfirmedSupportAttachment, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	attachment, ok := f.confirmedAttachments[mediaURL]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	copyAttachment := *attachment
+	return &copyAttachment, nil
+}
+
+func (f *FakeSupportUploadSessionCache) DeleteConfirmedAttachment(ctx context.Context, mediaURL string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.confirmedAttachments, mediaURL)
+	return nil
+}

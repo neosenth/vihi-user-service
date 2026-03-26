@@ -82,8 +82,10 @@ func mustNewUserServiceWithConfig(t *testing.T, cfg *config.Config) *UserService
 	blockRepo := NewFakeBlockRepo(userRepo)
 	jwtManager := auth.NewJWTManager("test-jwt-secret-32-chars-long!!", 15*time.Minute, 7*24*time.Hour)
 	s3Client := s3.New(s3.Options{Region: "us-east-1"})
-	return NewUserService(
+	svc := NewUserService(
 		userRepo, sessionRepo, sessionCache, followRepo, otpRepo, phoneOTPRepo, blockRepo,
 		jwtManager, &MockGoogleOAuth{}, &MockPublisher{}, s3Client, cfg,
 	)
+	svc.SetSupportTicketDependencies(NewFakeSupportTicketRepo(), NewFakeSupportUploadSessionCache())
+	return svc
 }

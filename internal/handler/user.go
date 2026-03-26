@@ -1711,3 +1711,154 @@ func (h *UserHandler) ConfirmAvatarUpload(ctx context.Context, req *connect.Requ
 	h.setMediaTokenCookie(resp)
 	return resp, nil
 }
+
+func (h *UserHandler) InitiateSupportAttachmentUpload(ctx context.Context, req *connect.Request[userv1.InitiateSupportAttachmentUploadRequest]) (*connect.Response[userv1.InitiateSupportAttachmentUploadResponse], error) {
+	userIDStr := middleware.GetUserIDFromContext(ctx)
+	if userIDStr == "" {
+		return nil, errutil.ErrUnauthenticated
+	}
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return nil, errutil.ErrUnauthenticated
+	}
+
+	mediaKind, err := supportAttachmentKindToString(ctx, req.Msg.MediaKind)
+	if err != nil {
+		return nil, err
+	}
+	uploadID, uploadURL, headers, expiresAt, err := h.service.InitiateSupportAttachmentUpload(
+		ctx,
+		userID,
+		req.Msg.Filename,
+		req.Msg.FileSize,
+		req.Msg.ContentType,
+		mediaKind,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := connect.NewResponse(&userv1.InitiateSupportAttachmentUploadResponse{
+		UploadId:  uploadID,
+		UploadUrl: uploadURL,
+		Headers:   headers,
+		ExpiresAt: expiresAt,
+	})
+	h.setMediaTokenCookie(resp)
+	return resp, nil
+}
+
+func (h *UserHandler) ConfirmSupportAttachmentUpload(ctx context.Context, req *connect.Request[userv1.ConfirmSupportAttachmentUploadRequest]) (*connect.Response[userv1.ConfirmSupportAttachmentUploadResponse], error) {
+	userIDStr := middleware.GetUserIDFromContext(ctx)
+	if userIDStr == "" {
+		return nil, errutil.ErrUnauthenticated
+	}
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return nil, errutil.ErrUnauthenticated
+	}
+
+	attachment, err := h.service.ConfirmSupportAttachmentUpload(ctx, userID, req.Msg.UploadId, req.Msg.Etag)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := connect.NewResponse(&userv1.ConfirmSupportAttachmentUploadResponse{
+		Attachment: toProtoSupportAttachment(attachment),
+	})
+	h.setMediaTokenCookie(resp)
+	return resp, nil
+}
+
+func (h *UserHandler) CreateSupportTicket(ctx context.Context, req *connect.Request[userv1.CreateSupportTicketRequest]) (*connect.Response[userv1.CreateSupportTicketResponse], error) {
+	userIDStr := middleware.GetUserIDFromContext(ctx)
+	if userIDStr == "" {
+		return nil, errutil.ErrUnauthenticated
+	}
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return nil, errutil.ErrUnauthenticated
+	}
+
+	attachments := make([]*models.SupportAttachmentPayload, 0, len(req.Msg.Attachments))
+	for _, attachment := range req.Msg.Attachments {
+		converted, err := supportAttachmentFromProto(ctx, attachment)
+		if err != nil {
+			return nil, err
+		}
+		attachments = append(attachments, converted)
+	}
+
+	ticket, err := h.service.CreateSupportTicket(
+		ctx,
+		userID,
+		req.Msg.Title,
+		req.Msg.Description,
+		attachments,
+		req.Msg.AppVersion,
+		req.Msg.Platform,
+		req.Msg.Locale,
+		req.Msg.EntryPoint,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&userv1.CreateSupportTicketResponse{
+		TicketId:  ticket.ID.String(),
+		Success:   true,
+		CreatedAt: ticket.CreatedAt.Unix(),
+	}), nil
+}
+
+func supportAttachmentKindToString(ctx context.Context, kind userv1.SupportAttachmentKind) (string, error) {
+	switch kind {
+	case userv1.SupportAttachmentKind_SUPPORT_ATTACHMENT_KIND_IMAGE:
+		return models.SupportAttachmentKindImage, nil
+	case userv1.SupportAttachmentKind_SUPPORT_ATTACHMENT_KIND_VIDEO:
+		return models.SupportAttachmentKindVideo, nil
+	default:
+		return "", errutil.NewInvalidArgumentError(ctx, "invalid media_kind", map[string]string{"mediaKind": "must be image or video"})
+	}
+}
+
+func supportAttachmentKindFromString(kind string) userv1.SupportAttachmentKind {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case models.SupportAttachmentKindImage:
+		return userv1.SupportAttachmentKind_SUPPORT_ATTACHMENT_KIND_IMAGE
+	case models.SupportAttachmentKindVideo:
+		return userv1.SupportAttachmentKind_SUPPORT_ATTACHMENT_KIND_VIDEO
+	default:
+		return userv1.SupportAttachmentKind_SUPPORT_ATTACHMENT_KIND_UNSPECIFIED
+	}
+}
+
+func toProtoSupportAttachment(attachment *models.SupportAttachmentPayload) *userv1.SupportAttachment {
+	if attachment == nil {
+		return nil
+	}
+	return &userv1.SupportAttachment{
+		MediaUrl:    attachment.MediaURL,
+		MediaKind:   supportAttachmentKindFromString(attachment.MediaKind),
+		ContentType: attachment.ContentType,
+		Filename:    attachment.Filename,
+		FileSize:    attachment.FileSize,
+	}
+}
+
+func supportAttachmentFromProto(ctx context.Context, attachment *userv1.SupportAttachment) (*models.SupportAttachmentPayload, error) {
+	if attachment == nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "attachment is required", map[string]string{"attachments": "attachment cannot be null"})
+	}
+	mediaKind, err := supportAttachmentKindToString(ctx, attachment.MediaKind)
+	if err != nil {
+		return nil, err
+	}
+	return &models.SupportAttachmentPayload{
+		MediaURL:    attachment.MediaUrl,
+		MediaKind:   mediaKind,
+		ContentType: attachment.ContentType,
+		Filename:    attachment.Filename,
+		FileSize:    attachment.FileSize,
+	}, nil
+}

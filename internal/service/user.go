@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
+	neturl "net/url"
+	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -78,6 +82,9 @@ type UserService struct {
 	s3Client      *s3.Client
 	presignClient *s3.PresignClient
 	presenceHooks PresenceHooks
+
+	supportTicketRepo  repository.SupportTicketRepository
+	supportUploadCache repository.SupportUploadSessionCache
 }
 
 func NewUserService(
@@ -113,6 +120,11 @@ func NewUserService(
 
 func (s *UserService) SetPresenceHooks(hooks PresenceHooks) {
 	s.presenceHooks = hooks
+}
+
+func (s *UserService) SetSupportTicketDependencies(repo repository.SupportTicketRepository, cache repository.SupportUploadSessionCache) {
+	s.supportTicketRepo = repo
+	s.supportUploadCache = cache
 }
 
 // User CRUD operations
@@ -2726,6 +2738,483 @@ func maskContact(contact string) string {
 	return contact[:3] + "***" + contact[len(contact)-3:]
 }
 
+// Support Ticket Uploads
+
+var allowedSupportImageContentTypes = map[string]bool{
+	"image/gif":  true,
+	"image/heic": true,
+	"image/jpeg": true,
+	"image/png":  true,
+	"image/webp": true,
+}
+
+var allowedSupportVideoContentTypes = map[string]bool{
+	"video/mp4":       true,
+	"video/quicktime": true,
+	"video/webm":      true,
+	"video/x-msvideo": true,
+}
+
+const (
+	maxSupportAttachmentCount    = 3
+	maxSupportAttachmentFileSize = 100 * 1024 * 1024
+	supportUploadSessionTTL      = 24 * time.Hour
+)
+
+func (s *UserService) InitiateSupportAttachmentUpload(
+	ctx context.Context,
+	userID uuid.UUID,
+	filename string,
+	fileSize int64,
+	contentType string,
+	mediaKind string,
+) (uploadID, uploadURL string, headers map[string]string, expiresAt int64, err error) {
+	if s.supportUploadCache == nil {
+		return "", "", nil, 0, errutil.NewInternalError(ctx, "support upload cache not configured")
+	}
+	if s.presignClient == nil {
+		return "", "", nil, 0, errutil.NewInternalError(ctx, "support media upload unavailable")
+	}
+
+	filename = sanitizeUploadFilename(filename)
+	contentType = strings.ToLower(strings.TrimSpace(contentType))
+	mediaKind = normalizeSupportMediaKind(mediaKind)
+	if filename == "" {
+		return "", "", nil, 0, errutil.NewInvalidArgumentError(ctx, "filename is required", map[string]string{"filename": "cannot be empty"})
+	}
+	if contentType == "" {
+		return "", "", nil, 0, errutil.NewInvalidArgumentError(ctx, "content type is required", map[string]string{"contentType": "cannot be empty"})
+	}
+	if !isValidSupportMediaKind(mediaKind) {
+		return "", "", nil, 0, errutil.NewInvalidArgumentError(ctx, "invalid media kind", map[string]string{"mediaKind": "must be image or video"})
+	}
+	if fileSize <= 0 || fileSize > maxSupportAttachmentFileSize {
+		return "", "", nil, 0, errutil.NewInvalidArgumentError(ctx, "invalid file size, max 100MB allowed", map[string]string{"fileSize": "must be between 1 byte and 100MB"})
+	}
+	if !isAllowedSupportContentType(mediaKind, contentType) {
+		return "", "", nil, 0, errutil.NewInvalidArgumentError(ctx, "invalid content type", map[string]string{"contentType": "unsupported for this media kind"})
+	}
+
+	mediaBucket := strings.TrimSpace(s.config.Media.BucketName)
+	if mediaBucket == "" {
+		return "", "", nil, 0, errutil.NewInternalError(ctx, "media bucket is not configured")
+	}
+
+	uploadID = uuid.NewString()
+	now := time.Now().UTC()
+	key := fmt.Sprintf(
+		"support/tickets/%04d/%02d/%s%s",
+		now.Year(),
+		int(now.Month()),
+		uploadID,
+		supportAttachmentExtension(filename, contentType),
+	)
+	req, err := s.presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
+		Bucket:        aws.String(mediaBucket),
+		Key:           aws.String(key),
+		ContentType:   aws.String(contentType),
+		ContentLength: aws.Int64(fileSize),
+	}, s3.WithPresignExpires(15*time.Minute))
+	if err != nil {
+		return "", "", nil, 0, err
+	}
+
+	session := &models.SupportAttachmentUploadSession{
+		UploadID:    uploadID,
+		UserID:      userID.String(),
+		S3Key:       key,
+		S3Bucket:    mediaBucket,
+		ContentType: contentType,
+		MediaKind:   mediaKind,
+		Filename:    filename,
+		FileSize:    fileSize,
+	}
+	if err := s.supportUploadCache.Set(ctx, session, supportUploadSessionTTL); err != nil {
+		return "", "", nil, 0, errutil.NewInternalError(ctx, "failed to store upload session")
+	}
+
+	headers = make(map[string]string)
+	for k, v := range req.SignedHeader {
+		if len(v) > 0 {
+			headers[k] = v[0]
+		}
+	}
+	return uploadID, req.URL, headers, time.Now().Add(15 * time.Minute).Unix(), nil
+}
+
+func (s *UserService) ConfirmSupportAttachmentUpload(
+	ctx context.Context,
+	userID uuid.UUID,
+	uploadID string,
+	etag string,
+) (*models.SupportAttachmentPayload, error) {
+	if s.supportUploadCache == nil {
+		return nil, errutil.NewInternalError(ctx, "support upload cache not configured")
+	}
+	if s.s3Client == nil {
+		return nil, errutil.NewInternalError(ctx, "support media upload unavailable")
+	}
+
+	uploadID = strings.TrimSpace(uploadID)
+	etag = strings.TrimSpace(etag)
+	if uploadID == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "upload_id is required", map[string]string{"uploadId": "cannot be empty"})
+	}
+	if etag == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "etag is required", map[string]string{"etag": "cannot be empty"})
+	}
+
+	session, err := s.supportUploadCache.Get(ctx, uploadID)
+	if err != nil {
+		if errors.Is(err, errutil.ErrNotFound) {
+			return nil, errutil.NewInvalidArgumentError(ctx, "upload session expired or not found", map[string]string{"uploadId": "session not found"})
+		}
+		return nil, err
+	}
+	if session.UserID != userID.String() {
+		return nil, errutil.NewPermissionDeniedError(ctx, "upload does not belong to this user", map[string]string{"uploadId": "ownership mismatch"})
+	}
+
+	head, err := s.s3Client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(session.S3Bucket),
+		Key:    aws.String(session.S3Key),
+	})
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "failed to verify upload", map[string]string{"uploadId": "object not found or inaccessible"})
+	}
+	if head.ETag != nil && normalizeETag(*head.ETag) != normalizeETag(etag) {
+		return nil, errutil.NewInvalidArgumentError(ctx, "etag mismatch", map[string]string{"etag": "uploaded object does not match"})
+	}
+
+	mediaURL := s.buildMediaObjectURL(session.S3Key)
+	if mediaURL == "" {
+		return nil, errutil.NewInternalError(ctx, "failed to build support attachment URL")
+	}
+
+	confirmedAttachment := &models.ConfirmedSupportAttachment{
+		UserID:      userID.String(),
+		MediaURL:    mediaURL,
+		MediaKind:   session.MediaKind,
+		ContentType: session.ContentType,
+		Filename:    session.Filename,
+		FileSize:    session.FileSize,
+	}
+	if err := s.supportUploadCache.SetConfirmedAttachment(ctx, confirmedAttachment, supportUploadSessionTTL); err != nil {
+		return nil, errutil.NewInternalError(ctx, "failed to store confirmed attachment")
+	}
+	_ = s.supportUploadCache.Delete(ctx, uploadID)
+
+	return &models.SupportAttachmentPayload{
+		MediaURL:    mediaURL,
+		MediaKind:   session.MediaKind,
+		ContentType: session.ContentType,
+		Filename:    session.Filename,
+		FileSize:    session.FileSize,
+	}, nil
+}
+
+func (s *UserService) CreateSupportTicket(
+	ctx context.Context,
+	userID uuid.UUID,
+	title string,
+	description string,
+	attachments []*models.SupportAttachmentPayload,
+	appVersion string,
+	platform string,
+	locale string,
+	entryPoint string,
+) (*models.SupportTicket, error) {
+	if s.supportTicketRepo == nil {
+		return nil, errutil.NewInternalError(ctx, "support ticket repository not configured")
+	}
+
+	title = strings.TrimSpace(title)
+	description = strings.TrimSpace(description)
+	if title == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "title is required", map[string]string{"title": "cannot be empty"})
+	}
+	if len(title) > 200 {
+		return nil, errutil.NewInvalidArgumentError(ctx, "title is too long", map[string]string{"title": "must be 200 characters or fewer"})
+	}
+	if description == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "description is required", map[string]string{"description": "cannot be empty"})
+	}
+	appVersion = strings.TrimSpace(appVersion)
+	platform = strings.TrimSpace(platform)
+	locale = strings.TrimSpace(locale)
+	entryPoint = strings.TrimSpace(entryPoint)
+	if len(appVersion) > 50 {
+		return nil, errutil.NewInvalidArgumentError(ctx, "app_version is too long", map[string]string{"appVersion": "must be 50 characters or fewer"})
+	}
+	if len(platform) > 20 {
+		return nil, errutil.NewInvalidArgumentError(ctx, "platform is too long", map[string]string{"platform": "must be 20 characters or fewer"})
+	}
+	if len(locale) > 20 {
+		return nil, errutil.NewInvalidArgumentError(ctx, "locale is too long", map[string]string{"locale": "must be 20 characters or fewer"})
+	}
+	if len(entryPoint) > 100 {
+		return nil, errutil.NewInvalidArgumentError(ctx, "entry_point is too long", map[string]string{"entryPoint": "must be 100 characters or fewer"})
+	}
+
+	attachments, err := s.normalizeAndValidateSupportAttachments(ctx, userID, attachments)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	ticket := &models.SupportTicket{
+		ID:          uuid.New(),
+		UserID:      userID,
+		Title:       title,
+		Description: description,
+		Status:      models.SupportTicketStatusOpen,
+		AppVersion:  nullableTrimmedString(appVersion),
+		Platform:    nullableTrimmedString(platform),
+		Locale:      nullableTrimmedString(locale),
+		EntryPoint:  nullableTrimmedString(entryPoint),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+
+	rows := make([]*models.SupportTicketAttachment, 0, len(attachments))
+	for i, attachment := range attachments {
+		rows = append(rows, &models.SupportTicketAttachment{
+			ID:               uuid.New(),
+			TicketID:         ticket.ID,
+			SortOrder:        i,
+			MediaURL:         attachment.MediaURL,
+			MediaKind:        attachment.MediaKind,
+			ContentType:      attachment.ContentType,
+			OriginalFilename: attachment.Filename,
+			FileSize:         attachment.FileSize,
+			CreatedAt:        now,
+		})
+	}
+
+	if err := s.supportTicketRepo.Create(ctx, ticket, rows); err != nil {
+		return nil, err
+	}
+	if s.supportUploadCache != nil {
+		for _, attachment := range attachments {
+			_ = s.supportUploadCache.DeleteConfirmedAttachment(ctx, attachment.MediaURL)
+		}
+	}
+	return ticket, nil
+}
+
+func (s *UserService) normalizeAndValidateSupportAttachments(
+	ctx context.Context,
+	userID uuid.UUID,
+	attachments []*models.SupportAttachmentPayload,
+) ([]*models.SupportAttachmentPayload, error) {
+	if len(attachments) > maxSupportAttachmentCount {
+		return nil, errutil.NewInvalidArgumentError(ctx, "too many attachments", map[string]string{"attachments": "maximum 3 attachments allowed"})
+	}
+	if len(attachments) > 0 && s.supportUploadCache == nil {
+		return nil, errutil.NewInternalError(ctx, "support upload cache not configured")
+	}
+
+	seen := make(map[string]struct{}, len(attachments))
+	out := make([]*models.SupportAttachmentPayload, 0, len(attachments))
+	for _, attachment := range attachments {
+		if attachment == nil {
+			return nil, errutil.NewInvalidArgumentError(ctx, "attachment is required", map[string]string{"attachments": "attachment cannot be null"})
+		}
+		mediaURL := strings.TrimSpace(attachment.MediaURL)
+		contentType := strings.ToLower(strings.TrimSpace(attachment.ContentType))
+		filename := sanitizeUploadFilename(attachment.Filename)
+		mediaKind := normalizeSupportMediaKind(attachment.MediaKind)
+
+		if mediaURL == "" {
+			return nil, errutil.NewInvalidArgumentError(ctx, "attachment media_url is required", map[string]string{"attachments": "media_url cannot be empty"})
+		}
+		if filename == "" {
+			return nil, errutil.NewInvalidArgumentError(ctx, "attachment filename is required", map[string]string{"attachments": "filename cannot be empty"})
+		}
+		if !isValidSupportMediaKind(mediaKind) {
+			return nil, errutil.NewInvalidArgumentError(ctx, "attachment media_kind is invalid", map[string]string{"attachments": "media_kind must be image or video"})
+		}
+		if !isAllowedSupportContentType(mediaKind, contentType) {
+			return nil, errutil.NewInvalidArgumentError(ctx, "attachment content_type is invalid", map[string]string{"attachments": "unsupported content_type"})
+		}
+		if attachment.FileSize <= 0 || attachment.FileSize > maxSupportAttachmentFileSize {
+			return nil, errutil.NewInvalidArgumentError(ctx, "attachment file_size is invalid", map[string]string{"attachments": "file_size must be between 1 byte and 100MB"})
+		}
+		if err := s.validateSupportAttachmentURL(ctx, mediaURL); err != nil {
+			return nil, err
+		}
+		if _, ok := seen[mediaURL]; ok {
+			return nil, errutil.NewInvalidArgumentError(ctx, "duplicate attachments are not allowed", map[string]string{"attachments": "duplicate media_url is not allowed"})
+		}
+		confirmedAttachment, err := s.supportUploadCache.GetConfirmedAttachment(ctx, mediaURL)
+		if err != nil {
+			if errors.Is(err, errutil.ErrNotFound) {
+				return nil, errutil.NewInvalidArgumentError(ctx, "attachment was not confirmed", map[string]string{"attachments": "media_url must be confirmed before ticket creation"})
+			}
+			return nil, err
+		}
+		if confirmedAttachment.UserID != userID.String() {
+			return nil, errutil.NewInvalidArgumentError(ctx, "attachment was not confirmed", map[string]string{"attachments": "media_url is not available for this user"})
+		}
+		if confirmedAttachment.MediaKind != mediaKind ||
+			confirmedAttachment.ContentType != contentType ||
+			confirmedAttachment.Filename != filename ||
+			confirmedAttachment.FileSize != attachment.FileSize {
+			return nil, errutil.NewInvalidArgumentError(ctx, "attachment metadata mismatch", map[string]string{"attachments": "attachment metadata does not match confirmed upload"})
+		}
+		seen[mediaURL] = struct{}{}
+
+		out = append(out, &models.SupportAttachmentPayload{
+			MediaURL:    confirmedAttachment.MediaURL,
+			MediaKind:   confirmedAttachment.MediaKind,
+			ContentType: confirmedAttachment.ContentType,
+			Filename:    confirmedAttachment.Filename,
+			FileSize:    confirmedAttachment.FileSize,
+		})
+	}
+	return out, nil
+}
+
+func (s *UserService) validateSupportAttachmentURL(ctx context.Context, rawURL string) error {
+	parsed, err := neturl.Parse(rawURL)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return errutil.NewInvalidArgumentError(ctx, "attachment media_url is invalid", map[string]string{"attachments": "media_url must be a valid absolute URL"})
+	}
+
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	cleanPath := strings.TrimPrefix(path.Clean(parsed.Path), "/")
+	if cleanPath == "." {
+		return errutil.NewInvalidArgumentError(ctx, "attachment media_url is invalid", map[string]string{"attachments": "media_url path is invalid"})
+	}
+
+	supportPrefix := "support/tickets/"
+	switch {
+	case host == normalizeConfiguredHost(s.config.Media.CDNDomain):
+		if strings.HasPrefix(cleanPath, supportPrefix) {
+			return nil
+		}
+	case host == normalizeConfiguredHost(s.config.Storage.Endpoint):
+		bucket := strings.TrimSpace(s.config.Media.BucketName)
+		if bucket != "" && strings.HasPrefix(cleanPath, bucket+"/") {
+			objectPath := strings.TrimPrefix(cleanPath, bucket+"/")
+			if strings.HasPrefix(objectPath, supportPrefix) {
+				return nil
+			}
+		}
+	case host == s.defaultMediaBucketHost():
+		if strings.HasPrefix(cleanPath, supportPrefix) {
+			return nil
+		}
+	}
+
+	return errutil.NewInvalidArgumentError(ctx, "attachment media_url is invalid", map[string]string{"attachments": "media_url must point to a support attachment object"})
+}
+
+func isValidSupportMediaKind(kind string) bool {
+	switch kind {
+	case models.SupportAttachmentKindImage, models.SupportAttachmentKindVideo:
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllowedSupportContentType(kind string, contentType string) bool {
+	switch kind {
+	case models.SupportAttachmentKindImage:
+		return allowedSupportImageContentTypes[contentType]
+	case models.SupportAttachmentKindVideo:
+		return allowedSupportVideoContentTypes[contentType]
+	default:
+		return false
+	}
+}
+
+func normalizeSupportMediaKind(kind string) string {
+	return strings.ToLower(strings.TrimSpace(kind))
+}
+
+func sanitizeUploadFilename(filename string) string {
+	filename = strings.TrimSpace(filename)
+	filename = strings.ReplaceAll(filename, "/", "_")
+	filename = strings.ReplaceAll(filename, "\\", "_")
+	filename = strings.ReplaceAll(filename, "..", "_")
+	return filename
+}
+
+func supportAttachmentExtension(filename string, contentType string) string {
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext != "" {
+		return ext
+	}
+	exts, err := mime.ExtensionsByType(contentType)
+	if err != nil || len(exts) == 0 {
+		return ""
+	}
+	return strings.ToLower(exts[0])
+}
+
+func normalizeConfiguredHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	parsed, err := neturl.Parse(raw)
+	if err != nil {
+		raw = strings.TrimPrefix(raw, "https://")
+		raw = strings.TrimPrefix(raw, "http://")
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+	return strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+}
+
+func (s *UserService) defaultMediaBucketHost() string {
+	bucket := strings.TrimSpace(s.config.Media.BucketName)
+	region := strings.TrimSpace(s.config.Storage.Region)
+	if bucket == "" || region == "" {
+		return ""
+	}
+	return strings.ToLower(fmt.Sprintf("%s.s3.%s.amazonaws.com", bucket, region))
+}
+
+func (s *UserService) buildMediaObjectURL(key string) string {
+	if cdnURL := s.GetCDNURL(key, ""); cdnURL != "" {
+		return cdnURL
+	}
+
+	bucket := strings.TrimSpace(s.config.Media.BucketName)
+	if bucket == "" {
+		return ""
+	}
+	key = strings.TrimPrefix(strings.TrimSpace(key), "/")
+	endpoint := strings.TrimSpace(s.config.Storage.Endpoint)
+	if endpoint != "" {
+		if !strings.HasPrefix(endpoint, "http") {
+			endpoint = "https://" + endpoint
+		}
+		return fmt.Sprintf("%s/%s/%s", strings.TrimRight(endpoint, "/"), bucket, key)
+	}
+	if host := s.defaultMediaBucketHost(); host != "" {
+		return fmt.Sprintf("https://%s/%s", host, key)
+	}
+	return ""
+}
+
+func normalizeETag(etag string) string {
+	return strings.Trim(strings.TrimSpace(etag), "\"")
+}
+
+func nullableTrimmedString(value string) *string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
 // Avatar Upload
 
 // allowedAvatarContentTypes defines allowed content types for avatar uploads
@@ -2803,15 +3292,9 @@ func (s *UserService) ConfirmAvatarUpload(ctx context.Context, userID uuid.UUID,
 		return nil, errutil.NewInvalidArgumentError(ctx, "failed to verify upload", map[string]string{"uploadId": "object not found or inaccessible"})
 	}
 
-	// Prefer CDN URL (same method as video-service); fallback to direct storage URL when CDN not configured
-	avatarURL := s.GetCDNURL(key, "")
+	avatarURL := s.buildMediaObjectURL(key)
 	if avatarURL == "" {
-		endpoint := s.config.Storage.Endpoint
-		if !strings.HasPrefix(endpoint, "http") {
-			endpoint = "https://" + endpoint
-		}
-		endpoint = strings.TrimSuffix(endpoint, "/")
-		avatarURL = fmt.Sprintf("%s/%s/%s", endpoint, mediaBucket, key)
+		return nil, errutil.NewInternalError(ctx, "failed to build avatar URL")
 	}
 
 	user, err := s.userRepo.GetByID(ctx, userID)
