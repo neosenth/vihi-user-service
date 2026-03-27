@@ -84,7 +84,7 @@ func mustNewUserServiceWithConfig(t *testing.T, cfg *config.Config) *UserService
 	s3Client := s3.New(s3.Options{Region: "us-east-1"})
 	svc := NewUserService(
 		userRepo, sessionRepo, sessionCache, followRepo, otpRepo, phoneOTPRepo, blockRepo,
-		jwtManager, &MockGoogleOAuth{}, &MockPublisher{}, s3Client, cfg,
+		jwtManager, &MockGoogleOAuth{}, &MockPublisher{}, s3Client, nil, cfg,
 	)
 	svc.SetSupportTicketDependencies(NewFakeSupportTicketRepo(), NewFakeSupportUploadSessionCache())
 	return svc

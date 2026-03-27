@@ -6,6 +6,9 @@
 
 -- Drop triggers
 DROP TRIGGER IF EXISTS trigger_update_follower_counts ON follows;
+DROP TRIGGER IF EXISTS update_support_tickets_updated_at ON support_tickets;
+DROP TRIGGER IF EXISTS update_user_presence_state_updated_at ON user_presence_state;
+DROP TRIGGER IF EXISTS update_user_presence_settings_updated_at ON user_presence_settings;
 DROP TRIGGER IF EXISTS update_sessions_updated_at ON sessions;
 DROP TRIGGER IF EXISTS update_users_updated_at ON users;
 
@@ -54,8 +57,16 @@ DROP INDEX IF EXISTS idx_otps_user_id;
 
 DROP INDEX IF EXISTS idx_phone_login_otps_expires_at;
 DROP INDEX IF EXISTS idx_phone_login_otps_phone;
+DROP INDEX IF EXISTS idx_support_ticket_attachments_ticket_sort;
+DROP INDEX IF EXISTS idx_support_tickets_status_created_at;
+DROP INDEX IF EXISTS idx_support_tickets_user_created_at;
+DROP INDEX IF EXISTS idx_user_presence_state_last_active_at;
 
 -- Drop tables (in reverse dependency order)
+DROP TABLE IF EXISTS support_ticket_attachments;
+DROP TABLE IF EXISTS support_tickets;
+DROP TABLE IF EXISTS user_presence_state;
+DROP TABLE IF EXISTS user_presence_settings;
 DROP TABLE IF EXISTS phone_login_otps;
 DROP TABLE IF EXISTS otps;
 DROP TABLE IF EXISTS user_blocks;

@@ -383,7 +383,7 @@ func newSupportServiceWithHTTPClient(t *testing.T, cfg *config.Config, transport
 	})
 	svc := NewUserService(
 		userRepo, sessionRepo, sessionCache, followRepo, otpRepo, phoneOTPRepo, blockRepo,
-		jwtManager, &MockGoogleOAuth{}, &MockPublisher{}, s3Client, cfg,
+		jwtManager, &MockGoogleOAuth{}, &MockPublisher{}, s3Client, nil, cfg,
 	)
 	svc.SetSupportTicketDependencies(NewFakeSupportTicketRepo(), NewFakeSupportUploadSessionCache())
 	return svc

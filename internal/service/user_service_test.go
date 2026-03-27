@@ -40,6 +40,17 @@ type capturingPublisher struct {
 	unfollowEvents []capturedUnfollowEvent
 }
 
+type fakeBlockPolicy struct {
+	allowed    bool
+	reasonCode string
+	message    string
+	err        error
+}
+
+func (f *fakeBlockPolicy) CanBlockUsers(ctx context.Context, blockerID, blockedID uuid.UUID) (bool, string, string, error) {
+	return f.allowed, f.reasonCode, f.message, f.err
+}
+
 func (p *capturingPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error {
 	return nil
 }
@@ -98,7 +109,7 @@ func TestNewUserService(t *testing.T) {
 
 	svc := NewUserService(
 		userRepo, sessionRepo, sessionCache, followRepo, otpRepo, phoneOTPRepo, blockRepo,
-		jwtManager, &MockGoogleOAuth{}, &MockPublisher{}, s3Client, cfg,
+		jwtManager, &MockGoogleOAuth{}, &MockPublisher{}, s3Client, nil, cfg,
 	)
 	require.NotNil(t, svc)
 }
@@ -274,6 +285,26 @@ func TestUserService_BlockUser_Success(t *testing.T) {
 	assert.True(t, ok)
 }
 
+func TestUserService_BlockUser_DeniedByWorkflowPolicy(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+	blocker := &models.User{ID: uuid.New(), Username: "b", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	blocked := &models.User{ID: uuid.New(), Username: "x", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	fakeUser := svc.userRepo.(*FakeUserRepo)
+	require.NoError(t, fakeUser.Create(ctx, blocker))
+	require.NoError(t, fakeUser.Create(ctx, blocked))
+
+	svc.blockPolicy = &fakeBlockPolicy{
+		allowed:    false,
+		reasonCode: "active_order",
+		message:    "cannot block while an active hired job exists between these users",
+	}
+
+	err := svc.BlockUser(ctx, blocker.ID, blocked.ID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "active hired job")
+}
+
 func TestUserService_UnblockUser_Success(t *testing.T) {
 	svc := mustNewUserService(t)
 	ctx := context.Background()
@@ -375,7 +406,7 @@ func mustNewUserService(t *testing.T) *UserService {
 	s3Client := s3.New(s3.Options{Region: "us-east-1"})
 	svc := NewUserService(
 		userRepo, sessionRepo, sessionCache, followRepo, otpRepo, phoneOTPRepo, blockRepo,
-		jwtManager, &MockGoogleOAuth{}, &MockPublisher{}, s3Client, cfg,
+		jwtManager, &MockGoogleOAuth{}, &MockPublisher{}, s3Client, nil, cfg,
 	)
 	svc.SetSupportTicketDependencies(NewFakeSupportTicketRepo(), NewFakeSupportUploadSessionCache())
 	return svc
@@ -395,7 +426,7 @@ func mustNewUserServiceWithPublisher(t *testing.T, publisher Publisher) (*UserSe
 	s3Client := s3.New(s3.Options{Region: "us-east-1"})
 	svc := NewUserService(
 		userRepo, sessionRepo, sessionCache, followRepo, otpRepo, phoneOTPRepo, blockRepo,
-		jwtManager, &MockGoogleOAuth{}, publisher, s3Client, cfg,
+		jwtManager, &MockGoogleOAuth{}, publisher, s3Client, nil, cfg,
 	)
 	svc.SetSupportTicketDependencies(NewFakeSupportTicketRepo(), NewFakeSupportUploadSessionCache())
 	return svc, userRepo

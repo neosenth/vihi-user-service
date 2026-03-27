@@ -18,10 +18,14 @@ DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_user WHERE usename = current_user AND usesuper = true) THEN
         CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+        CREATE EXTENSION IF NOT EXISTS pgcrypto;
         CREATE EXTENSION IF NOT EXISTS pg_trgm;
     ELSE
         IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'uuid-ossp') THEN
              RAISE NOTICE 'Extension "uuid-ossp" not found and user % does not have permissions to create it.', current_user;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto') THEN
+             RAISE NOTICE 'Extension "pgcrypto" not found and user % does not have permissions to create it.', current_user;
         END IF;
         IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
             RAISE NOTICE 'Extension "pg_trgm" not found and user % does not have permissions to create it.', current_user;
@@ -245,6 +249,62 @@ CREATE INDEX idx_phone_login_otps_phone ON phone_login_otps(phone);
 CREATE INDEX idx_phone_login_otps_expires_at ON phone_login_otps(expires_at);
 
 -- ============================================================================
+-- GLOBAL PRESENCE
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS user_presence_settings (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    show_activity_status BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS user_presence_state (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    last_active_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_presence_state_last_active_at
+    ON user_presence_state (last_active_at DESC);
+
+-- ============================================================================
+-- SUPPORT TICKETS
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS support_tickets (
+    id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    description TEXT NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'open',
+    app_version VARCHAR(50),
+    platform VARCHAR(20),
+    locale VARCHAR(20),
+    entry_point VARCHAR(100),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS support_ticket_attachments (
+    id UUID PRIMARY KEY,
+    ticket_id UUID NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+    sort_order INT NOT NULL,
+    media_url TEXT NOT NULL,
+    media_kind VARCHAR(10) NOT NULL,
+    content_type VARCHAR(100) NOT NULL,
+    original_filename VARCHAR(255) NOT NULL,
+    file_size BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_support_tickets_user_created_at
+    ON support_tickets (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_support_tickets_status_created_at
+    ON support_tickets (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_support_ticket_attachments_ticket_sort
+    ON support_ticket_attachments (ticket_id, sort_order);
+
+-- ============================================================================
 -- Triggers
 -- ============================================================================
 
@@ -265,6 +325,18 @@ CREATE TRIGGER update_users_updated_at
 -- Apply trigger to sessions table
 CREATE TRIGGER update_sessions_updated_at 
     BEFORE UPDATE ON sessions
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_user_presence_settings_updated_at
+    BEFORE UPDATE ON user_presence_settings
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_user_presence_state_updated_at
+    BEFORE UPDATE ON user_presence_state
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_support_tickets_updated_at
+    BEFORE UPDATE ON support_tickets
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 -- ============================================================================

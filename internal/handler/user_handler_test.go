@@ -287,7 +287,7 @@ func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*s
 	s3Client := s3.New(s3.Options{Region: "us-east-1"})
 	svc := service.NewUserService(
 		userRepo, sessionRepo, sessionCache, followRepo, otpRepo, phoneOTPRepo, blockRepo,
-		jwtManager, &service.MockGoogleOAuth{}, &service.MockPublisher{}, s3Client, cfg,
+		jwtManager, &service.MockGoogleOAuth{}, &service.MockPublisher{}, s3Client, nil, cfg,
 	)
 	svc.SetSupportTicketDependencies(service.NewFakeSupportTicketRepo(), service.NewFakeSupportUploadSessionCache())
 	return svc, userRepo

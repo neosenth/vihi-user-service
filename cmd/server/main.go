@@ -23,6 +23,7 @@ import (
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 
+	"vihi-user-service/internal/client"
 	"vihi-user-service/internal/config"
 	"vihi-user-service/internal/handler"
 	"vihi-user-service/internal/middleware"
@@ -128,6 +129,7 @@ func main() {
 	presenceRepo := presence.NewRepository(db)
 	presenceHub := presence.NewHub()
 	presenceService := presence.NewService(presenceRepo, presenceHub, redisClient, cfg.Redis.KeyPrefix)
+	jobClient := client.NewJobClient(cfg.Job.BaseURL, cfg.Job.Timeout)
 
 	// Initialize JWT Manager
 	jwtManager := auth.NewJWTManager(cfg.Auth.JWTSecret, cfg.Auth.AccessTokenExpiry, cfg.Auth.RefreshTokenExpiry)
@@ -204,6 +206,7 @@ func main() {
 		googleOAuth,
 		natsPublisher,
 		s3Client,
+		jobClient,
 		cfg,
 	)
 	userService.SetPresenceHooks(presenceService)

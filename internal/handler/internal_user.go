@@ -284,3 +284,52 @@ func (h *InternalUserServiceHandler) GetPresenceEntries(
 		Entries: protoEntries,
 	}), nil
 }
+
+func (h *InternalUserServiceHandler) GetBlockStatus(
+	ctx context.Context,
+	req *connect.Request[userv1.GetBlockStatusRequest],
+) (*connect.Response[userv1.GetBlockStatusResponse], error) {
+	requesterID, err := uuid.Parse(req.Msg.GetRequesterId())
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid requester id format", map[string]string{"requesterId": "must be a valid UUID"})
+	}
+	targetID, err := uuid.Parse(req.Msg.GetTargetUserId())
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid target user id format", map[string]string{"targetUserId": "must be a valid UUID"})
+	}
+	blocked, err := h.service.IsBlockedEither(ctx, requesterID, targetID)
+	if err != nil {
+		return nil, errutil.NewInternalError(ctx, err.Error())
+	}
+	return connect.NewResponse(&userv1.GetBlockStatusResponse{Blocked: blocked}), nil
+}
+
+func (h *InternalUserServiceHandler) BatchGetBlockStatuses(
+	ctx context.Context,
+	req *connect.Request[userv1.BatchGetBlockStatusesRequest],
+) (*connect.Response[userv1.BatchGetBlockStatusesResponse], error) {
+	requesterID, err := uuid.Parse(req.Msg.GetRequesterId())
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid requester id format", map[string]string{"requesterId": "must be a valid UUID"})
+	}
+	targetIDs := make([]uuid.UUID, 0, len(req.Msg.GetTargetUserIds()))
+	for _, rawID := range req.Msg.GetTargetUserIds() {
+		targetID, parseErr := uuid.Parse(rawID)
+		if parseErr != nil {
+			continue
+		}
+		targetIDs = append(targetIDs, targetID)
+	}
+	blockedMap, err := h.service.GetBlockedMap(ctx, requesterID, targetIDs)
+	if err != nil {
+		return nil, errutil.NewInternalError(ctx, err.Error())
+	}
+	entries := make([]*userv1.BlockStatusEntry, 0, len(targetIDs))
+	for _, targetID := range targetIDs {
+		entries = append(entries, &userv1.BlockStatusEntry{
+			TargetUserId: targetID.String(),
+			Blocked:      blockedMap[targetID],
+		})
+	}
+	return connect.NewResponse(&userv1.BatchGetBlockStatusesResponse{Entries: entries}), nil
+}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"connectrpc.com/connect"
 	"vihi-user-service/internal/config"
 	"vihi-user-service/internal/models"
 	"vihi-user-service/internal/repository"
@@ -49,6 +50,10 @@ type PresenceHooks interface {
 	InvalidateUsers(ctx context.Context, userIDs ...uuid.UUID)
 }
 
+type BlockPolicyChecker interface {
+	CanBlockUsers(ctx context.Context, blockerID, blockedID uuid.UUID) (bool, string, string, error)
+}
+
 // GoogleOAuthProvider is the interface for Google OAuth (allows mocking in tests).
 type GoogleOAuthProvider interface {
 	VerifyIDToken(ctx context.Context, idToken string) (*google.GoogleTokenClaims, error)
@@ -82,6 +87,7 @@ type UserService struct {
 	s3Client      *s3.Client
 	presignClient *s3.PresignClient
 	presenceHooks PresenceHooks
+	blockPolicy   BlockPolicyChecker
 
 	supportTicketRepo  repository.SupportTicketRepository
 	supportUploadCache repository.SupportUploadSessionCache
@@ -99,6 +105,7 @@ func NewUserService(
 	googleOAuth GoogleOAuthProvider,
 	natsPublisher Publisher,
 	s3Client *s3.Client,
+	blockPolicy BlockPolicyChecker,
 	cfg *config.Config,
 ) *UserService {
 	return &UserService{
@@ -114,6 +121,7 @@ func NewUserService(
 		natsPublisher: natsPublisher,
 		s3Client:      s3Client,
 		presignClient: s3.NewPresignClient(s3Client),
+		blockPolicy:   blockPolicy,
 		config:        cfg,
 	}
 }
@@ -2471,6 +2479,19 @@ func (s *UserService) BlockUser(ctx context.Context, blockerID, blockedID uuid.U
 		return err
 	}
 
+	if s.blockPolicy != nil {
+		allowed, _, message, err := s.blockPolicy.CanBlockUsers(ctx, blockerID, blockedID)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			if strings.TrimSpace(message) == "" {
+				message = "cannot block this user while an active job is in progress"
+			}
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New(message))
+		}
+	}
+
 	// Create block
 	if err := s.blockRepo.Create(ctx, blockerID, blockedID); err != nil {
 		return err
@@ -2503,6 +2524,14 @@ func (s *UserService) GetBlockedUsers(ctx context.Context, userID uuid.UUID, lim
 
 func (s *UserService) IsBlocked(ctx context.Context, blockerID, blockedID uuid.UUID) (bool, error) {
 	return s.blockRepo.IsBlocked(ctx, blockerID, blockedID)
+}
+
+func (s *UserService) IsBlockedEither(ctx context.Context, requesterID, targetID uuid.UUID) (bool, error) {
+	return s.blockRepo.IsBlockedEither(ctx, requesterID, targetID)
+}
+
+func (s *UserService) GetBlockedMap(ctx context.Context, requesterID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	return s.blockRepo.GetBlockedUserIDs(ctx, requesterID, targetIDs)
 }
 
 // Admin Operations

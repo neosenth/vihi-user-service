@@ -31,6 +31,11 @@ type StorageConfig struct {
 	SecretKey string
 }
 
+type JobServiceConfig struct {
+	BaseURL string
+	Timeout time.Duration
+}
+
 type ServerConfig struct {
 	Port              string
 	Host              string
@@ -130,6 +135,7 @@ type Config struct {
 	OTP      OTPConfig
 	NATS     NATSConfig
 	Storage  StorageConfig
+	Job      JobServiceConfig
 	Service  ServiceConfig
 	Password PasswordConfig
 	Media    MediaConfig
@@ -251,6 +257,10 @@ func Load() *Config {
 			AccessKey: getEnv("S3_ACCESS_KEY_ID", ""),
 			SecretKey: getEnv("S3_SECRET_ACCESS_KEY", ""),
 		},
+		Job: JobServiceConfig{
+			BaseURL: getEnv("JOB_SERVICE_URL", "http://localhost:8011"),
+			Timeout: getEnvAsDuration("JOB_SERVICE_TIMEOUT", 5*time.Second),
+		},
 		Service: ServiceConfig{
 			MaxSessionsPerUser: getEnvAsInt("MAX_SESSIONS_PER_USER", 5),
 			DefaultPageSize:    getEnvAsInt("DEFAULT_PAGE_SIZE", 10),
@@ -352,14 +362,16 @@ func Load() *Config {
 
 	// Initialize Internal Endpoints (service-to-service only, NOT accessible via gateway)
 	cfg.Service.InternalEndpoints = map[string]bool{
-		"/user.v1.InternalUserService/ValidateToken":      true, // Gateway JWT validation
-		"/user.v1.InternalUserService/GetUser":            true, // Service-to-service user lookup
-		"/user.v1.InternalUserService/GetUsersBatch":      true, // Batch user lookup
-		"/user.v1.InternalUserService/GetUserByUsername":  true, // Lookup by username
-		"/user.v1.InternalUserService/SearchUsers":        true, // Search users
-		"/user.v1.InternalUserService/GetFollowers":       true, // Followers list (e.g. notification fan-out)
-		"/user.v1.InternalUserService/GetFollowing":       true, // Following list (e.g. feed service for following feed)
-		"/user.v1.InternalUserService/GetPresenceEntries": true, // Raw presence lookup for backend workflows
+		"/user.v1.InternalUserService/ValidateToken":         true, // Gateway JWT validation
+		"/user.v1.InternalUserService/GetUser":               true, // Service-to-service user lookup
+		"/user.v1.InternalUserService/GetUsersBatch":         true, // Batch user lookup
+		"/user.v1.InternalUserService/GetUserByUsername":     true, // Lookup by username
+		"/user.v1.InternalUserService/SearchUsers":           true, // Search users
+		"/user.v1.InternalUserService/GetFollowers":          true, // Followers list (e.g. notification fan-out)
+		"/user.v1.InternalUserService/GetFollowing":          true, // Following list (e.g. feed service for following feed)
+		"/user.v1.InternalUserService/GetPresenceEntries":    true, // Raw presence lookup for backend workflows
+		"/user.v1.InternalUserService/GetBlockStatus":        true, // Canonical block-policy lookup
+		"/user.v1.InternalUserService/BatchGetBlockStatuses": true, // Batch block-policy lookup
 	}
 
 	return cfg
