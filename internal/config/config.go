@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -374,7 +376,45 @@ func Load() *Config {
 		"/user.v1.InternalUserService/BatchGetBlockStatuses": true, // Batch block-policy lookup
 	}
 
+	if err := cfg.Validate(); err != nil {
+		log.Fatalf("FATAL: invalid configuration: %v", err)
+	}
+
 	return cfg
+}
+
+func (c *Config) Validate() error {
+	if strings.TrimSpace(c.Gig.BaseURL) == "" {
+		return fmt.Errorf("GIG_SERVICE_URL is required")
+	}
+	parsed, err := url.ParseRequestURI(c.Gig.BaseURL)
+	if err != nil {
+		return fmt.Errorf("GIG_SERVICE_URL must be a valid URL: %w", err)
+	}
+	if c.Gig.Timeout <= 0 {
+		return fmt.Errorf("GIG_SERVICE_TIMEOUT must be positive")
+	}
+	if _, inCluster := os.LookupEnv("KUBERNETES_SERVICE_HOST"); inCluster {
+		if explicit, set := os.LookupEnv("GIG_SERVICE_URL"); !set || strings.TrimSpace(explicit) == "" {
+			return fmt.Errorf("GIG_SERVICE_URL must be explicitly set when running in Kubernetes")
+		}
+		if isLoopbackGigHost(parsed.Hostname()) {
+			return fmt.Errorf("GIG_SERVICE_URL cannot use a loopback host when running in Kubernetes")
+		}
+	}
+	return nil
+}
+
+func isLoopbackGigHost(host string) bool {
+	trimmed := strings.TrimSpace(host)
+	if trimmed == "" {
+		return false
+	}
+	if strings.EqualFold(trimmed, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(trimmed)
+	return ip != nil && ip.IsLoopback()
 }
 
 func getEnv(key, defaultValue string) string {
