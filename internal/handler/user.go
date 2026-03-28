@@ -1096,6 +1096,19 @@ func toPublicUserWithFollowing(u *models.User, isFollowing bool) *userv1.PublicU
 	}
 }
 
+func notificationActorDisplayName(u *models.User) string {
+	if u == nil {
+		return ""
+	}
+	first := strings.TrimSpace(getStringValue(u.FirstName))
+	last := strings.TrimSpace(getStringValue(u.LastName))
+	full := strings.TrimSpace(strings.Join([]string{first, last}, " "))
+	if full != "" {
+		return full
+	}
+	return strings.TrimSpace(u.Username)
+}
+
 // getStringValue safely gets string value from pointer
 func getStringValue(s *string) string {
 	if s == nil {
@@ -1245,6 +1258,70 @@ func (h *UserHandler) GetUserSummaries(ctx context.Context, req *connect.Request
 		users = append(users, toUserSummary(user))
 	}
 	return connect.NewResponse(&userv1.GetUserSummariesResponse{Users: users}), nil
+}
+
+func (h *UserHandler) BatchGetNotificationActorViews(
+	ctx context.Context,
+	req *connect.Request[userv1.BatchGetNotificationActorViewsRequest],
+) (*connect.Response[userv1.BatchGetNotificationActorViewsResponse], error) {
+	viewerIDStr := middleware.GetUserIDFromContext(ctx)
+	if viewerIDStr == "" {
+		return nil, errutil.NewConnectError(ctx, errutil.ErrUnauthenticated)
+	}
+	viewerID, err := uuid.Parse(viewerIDStr)
+	if err != nil || viewerID == uuid.Nil {
+		return nil, errutil.NewConnectError(ctx, errutil.ErrUnauthenticated)
+	}
+	if len(req.Msg.UserIds) == 0 {
+		return connect.NewResponse(&userv1.BatchGetNotificationActorViewsResponse{Views: nil}), nil
+	}
+
+	const maxIDs = 100
+	rawIDs := req.Msg.UserIds
+	if len(rawIDs) > maxIDs {
+		rawIDs = rawIDs[:maxIDs]
+	}
+
+	parsedIDs := make([]uuid.UUID, 0, len(rawIDs))
+	orderedIDs := make([]uuid.UUID, 0, len(rawIDs))
+	seen := make(map[uuid.UUID]struct{}, len(rawIDs))
+	for _, rawID := range rawIDs {
+		id, parseErr := uuid.Parse(strings.TrimSpace(rawID))
+		if parseErr != nil || id == uuid.Nil {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		orderedIDs = append(orderedIDs, id)
+		if id != viewerID {
+			parsedIDs = append(parsedIDs, id)
+		}
+	}
+
+	followingMap, err := h.service.IsFollowingBatch(ctx, viewerID, parsedIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	views := make([]*userv1.NotificationActorView, 0, len(orderedIDs))
+	for _, targetID := range orderedIDs {
+		user, userErr := h.service.GetUserWithBlockCheck(ctx, targetID, &viewerID)
+		if userErr != nil || user == nil {
+			continue
+		}
+		views = append(views, &userv1.NotificationActorView{
+			UserId:      user.ID.String(),
+			DisplayName: notificationActorDisplayName(user),
+			AvatarUrl:   getStringValue(user.AvatarURL),
+			IsFollowing: targetID == viewerID || followingMap[targetID],
+		})
+	}
+
+	return connect.NewResponse(&userv1.BatchGetNotificationActorViewsResponse{
+		Views: views,
+	}), nil
 }
 
 // SearchUsers
