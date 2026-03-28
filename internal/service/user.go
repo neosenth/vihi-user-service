@@ -2486,7 +2486,7 @@ func (s *UserService) BlockUser(ctx context.Context, blockerID, blockedID uuid.U
 		}
 		if !allowed {
 			if strings.TrimSpace(message) == "" {
-				message = "cannot block this user while an active job is in progress"
+				message = "cannot block this user while an active gig is in progress"
 			}
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New(message))
 		}

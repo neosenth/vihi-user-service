@@ -129,7 +129,7 @@ func main() {
 	presenceRepo := presence.NewRepository(db)
 	presenceHub := presence.NewHub()
 	presenceService := presence.NewService(presenceRepo, presenceHub, redisClient, cfg.Redis.KeyPrefix)
-	jobClient := client.NewJobClient(cfg.Job.BaseURL, cfg.Job.Timeout)
+	gigClient := client.NewGigClient(cfg.Gig.BaseURL, cfg.Gig.Timeout)
 
 	// Initialize JWT Manager
 	jwtManager := auth.NewJWTManager(cfg.Auth.JWTSecret, cfg.Auth.AccessTokenExpiry, cfg.Auth.RefreshTokenExpiry)
@@ -206,7 +206,7 @@ func main() {
 		googleOAuth,
 		natsPublisher,
 		s3Client,
-		jobClient,
+		gigClient,
 		cfg,
 	)
 	userService.SetPresenceHooks(presenceService)

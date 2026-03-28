@@ -31,7 +31,7 @@ type StorageConfig struct {
 	SecretKey string
 }
 
-type JobServiceConfig struct {
+type GigServiceConfig struct {
 	BaseURL string
 	Timeout time.Duration
 }
@@ -135,7 +135,7 @@ type Config struct {
 	OTP      OTPConfig
 	NATS     NATSConfig
 	Storage  StorageConfig
-	Job      JobServiceConfig
+	Gig      GigServiceConfig
 	Service  ServiceConfig
 	Password PasswordConfig
 	Media    MediaConfig
@@ -257,9 +257,9 @@ func Load() *Config {
 			AccessKey: getEnv("S3_ACCESS_KEY_ID", ""),
 			SecretKey: getEnv("S3_SECRET_ACCESS_KEY", ""),
 		},
-		Job: JobServiceConfig{
-			BaseURL: getEnv("JOB_SERVICE_URL", "http://localhost:8011"),
-			Timeout: getEnvAsDuration("JOB_SERVICE_TIMEOUT", 5*time.Second),
+		Gig: GigServiceConfig{
+			BaseURL: getEnv("GIG_SERVICE_URL", "http://localhost:8011"),
+			Timeout: getEnvAsDuration("GIG_SERVICE_TIMEOUT", 5*time.Second),
 		},
 		Service: ServiceConfig{
 			MaxSessionsPerUser: getEnvAsInt("MAX_SESSIONS_PER_USER", 5),

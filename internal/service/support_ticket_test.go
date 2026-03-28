@@ -152,7 +152,7 @@ func TestUserService_CreateSupportTicket_Success(t *testing.T) {
 	ticket, err := svc.CreateSupportTicket(
 		context.Background(),
 		userID,
-		"Unable to upload job video",
+		"Unable to upload gig video",
 		"Upload stalls after 90 percent and closes.",
 		[]*models.SupportAttachmentPayload{
 			{
@@ -181,7 +181,7 @@ func TestUserService_CreateSupportTicket_Success(t *testing.T) {
 	savedTicket, savedAttachments := repo.Get(ticket.ID)
 	require.NotNil(t, savedTicket)
 	require.Len(t, savedAttachments, 2)
-	assert.Equal(t, "Unable to upload job video", savedTicket.Title)
+	assert.Equal(t, "Unable to upload gig video", savedTicket.Title)
 	assert.Equal(t, "android", *savedTicket.Platform)
 	assert.Equal(t, "https://cdn.example.com/support/tickets/2026/03/proof-1.jpg", savedAttachments[0].MediaURL)
 	assert.Equal(t, models.SupportAttachmentKindVideo, savedAttachments[1].MediaKind)

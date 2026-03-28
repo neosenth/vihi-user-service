@@ -297,12 +297,12 @@ func TestUserService_BlockUser_DeniedByWorkflowPolicy(t *testing.T) {
 	svc.blockPolicy = &fakeBlockPolicy{
 		allowed:    false,
 		reasonCode: "active_order",
-		message:    "cannot block while an active hired job exists between these users",
+		message:    "cannot block while an active hired gig exists between these users",
 	}
 
 	err := svc.BlockUser(ctx, blocker.ID, blocked.ID)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "active hired job")
+	assert.Contains(t, err.Error(), "active hired gig")
 }
 
 func TestUserService_UnblockUser_Success(t *testing.T) {
