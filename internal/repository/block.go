@@ -8,6 +8,7 @@ import (
 	"vihi-user-service/pkg/errutil"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 type BlockRepository interface {
@@ -88,11 +89,11 @@ func (r *blockRepository) GetBlockedUserIDs(ctx context.Context, userID uuid.UUI
 				ELSE blocker_id 
 			END as blocked_user_id
 		FROM user_blocks 
-		WHERE (blocker_id = $1 AND blocked_id = ANY($2))
-		   OR (blocked_id = $1 AND blocker_id = ANY($2))
+		WHERE (blocker_id = $1 AND blocked_id = ANY($2::uuid[]))
+		   OR (blocked_id = $1 AND blocker_id = ANY($2::uuid[]))
 	`
 
-	rows, err := r.db.QueryContext(ctx, query, userID, targetIDs)
+	rows, err := r.db.QueryContext(ctx, query, userID, pq.Array(targetIDs))
 	if err != nil {
 		return nil, err
 	}
