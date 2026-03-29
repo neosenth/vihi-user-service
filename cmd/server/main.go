@@ -268,11 +268,6 @@ func main() {
 				return redisClient.Ping(ctx).Err()
 			}),
 		}
-		if strings.TrimSpace(cfg.Gig.BaseURL) != "" {
-			checks = append(checks, readyCheck("gig-service", func() error {
-				return checkHTTPDependency(r.Context(), cfg.Gig.BaseURL)
-			}))
-		}
 		writeReadiness(w, checks)
 	})
 
