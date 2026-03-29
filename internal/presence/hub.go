@@ -12,6 +12,7 @@ type Subscriber struct {
 	ViewerID uuid.UUID
 	send     chan StreamEvent
 	watched  map[uuid.UUID]struct{}
+	presence subscriberPresenceState
 }
 
 func (s *Subscriber) Send() <-chan StreamEvent {
@@ -42,6 +43,7 @@ func (h *Hub) Register(viewerID uuid.UUID, sessionID string) *Subscriber {
 		ViewerID: viewerID,
 		send:     make(chan StreamEvent, 32),
 		watched:  make(map[uuid.UUID]struct{}),
+		presence: newSubscriberPresenceState(),
 	}
 	h.subscribers[sessionID] = sub
 	if h.viewerIndex[viewerID] == nil {
@@ -76,9 +78,9 @@ func (h *Hub) Unregister(sub *Subscriber) {
 	close(sub.send)
 }
 
-func (h *Hub) ReplaceWatchSet(sub *Subscriber, userIDs []uuid.UUID) {
+func (h *Hub) ReplaceWatchSet(sub *Subscriber, userIDs []uuid.UUID) ([]uuid.UUID, []uuid.UUID) {
 	if sub == nil {
-		return
+		return nil, nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -91,10 +93,14 @@ func (h *Hub) ReplaceWatchSet(sub *Subscriber, userIDs []uuid.UUID) {
 		next[userID] = struct{}{}
 	}
 
+	added := make([]uuid.UUID, 0, len(next))
+	removed := make([]uuid.UUID, 0, len(sub.watched))
+
 	for watchedID := range sub.watched {
 		if _, keep := next[watchedID]; keep {
 			continue
 		}
+		removed = append(removed, watchedID)
 		if watchers := h.watchIndex[watchedID]; watchers != nil {
 			delete(watchers, sub.ID)
 			if len(watchers) == 0 {
@@ -107,6 +113,7 @@ func (h *Hub) ReplaceWatchSet(sub *Subscriber, userIDs []uuid.UUID) {
 		if _, already := sub.watched[watchedID]; already {
 			continue
 		}
+		added = append(added, watchedID)
 		if h.watchIndex[watchedID] == nil {
 			h.watchIndex[watchedID] = make(map[string]*Subscriber)
 		}
@@ -114,15 +121,37 @@ func (h *Hub) ReplaceWatchSet(sub *Subscriber, userIDs []uuid.UUID) {
 	}
 
 	sub.watched = next
+	slices.SortFunc(added, func(a, b uuid.UUID) int {
+		switch {
+		case a.String() < b.String():
+			return -1
+		case a.String() > b.String():
+			return 1
+		default:
+			return 0
+		}
+	})
+	slices.SortFunc(removed, func(a, b uuid.UUID) int {
+		switch {
+		case a.String() < b.String():
+			return -1
+		case a.String() > b.String():
+			return 1
+		default:
+			return 0
+		}
+	})
+	return added, removed
 }
 
-func (h *Hub) AddWatched(sub *Subscriber, userIDs []uuid.UUID) {
+func (h *Hub) AddWatched(sub *Subscriber, userIDs []uuid.UUID) []uuid.UUID {
 	if sub == nil {
-		return
+		return nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	added := make([]uuid.UUID, 0, len(userIDs))
 	for _, userID := range userIDs {
 		if userID == uuid.Nil || userID == sub.ViewerID {
 			continue
@@ -131,22 +160,39 @@ func (h *Hub) AddWatched(sub *Subscriber, userIDs []uuid.UUID) {
 			continue
 		}
 		sub.watched[userID] = struct{}{}
+		added = append(added, userID)
 		if h.watchIndex[userID] == nil {
 			h.watchIndex[userID] = make(map[string]*Subscriber)
 		}
 		h.watchIndex[userID][sub.ID] = sub
 	}
+	slices.SortFunc(added, func(a, b uuid.UUID) int {
+		switch {
+		case a.String() < b.String():
+			return -1
+		case a.String() > b.String():
+			return 1
+		default:
+			return 0
+		}
+	})
+	return added
 }
 
-func (h *Hub) RemoveWatched(sub *Subscriber, userIDs []uuid.UUID) {
+func (h *Hub) RemoveWatched(sub *Subscriber, userIDs []uuid.UUID) []uuid.UUID {
 	if sub == nil {
-		return
+		return nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	removed := make([]uuid.UUID, 0, len(userIDs))
 	for _, userID := range userIDs {
+		if _, exists := sub.watched[userID]; !exists {
+			continue
+		}
 		delete(sub.watched, userID)
+		removed = append(removed, userID)
 		if watchers := h.watchIndex[userID]; watchers != nil {
 			delete(watchers, sub.ID)
 			if len(watchers) == 0 {
@@ -154,6 +200,17 @@ func (h *Hub) RemoveWatched(sub *Subscriber, userIDs []uuid.UUID) {
 			}
 		}
 	}
+	slices.SortFunc(removed, func(a, b uuid.UUID) int {
+		switch {
+		case a.String() < b.String():
+			return -1
+		case a.String() > b.String():
+			return 1
+		default:
+			return 0
+		}
+	})
+	return removed
 }
 
 func (h *Hub) WatchedIDs(sub *Subscriber) []uuid.UUID {
@@ -220,4 +277,49 @@ func (h *Hub) ImpactedSubscribers(userIDs []uuid.UUID) []*Subscriber {
 		result = append(result, sub)
 	}
 	return result
+}
+
+func (h *Hub) ActiveSubscriberCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.subscribers)
+}
+
+func (h *Hub) WatchCount(sub *Subscriber) int {
+	if sub == nil {
+		return 0
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(sub.watched)
+}
+
+func (h *Hub) NewWatchIDs(sub *Subscriber, userIDs []uuid.UUID) []uuid.UUID {
+	if sub == nil {
+		return nil
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	added := make([]uuid.UUID, 0, len(userIDs))
+	for _, userID := range userIDs {
+		if userID == uuid.Nil || userID == sub.ViewerID {
+			continue
+		}
+		if _, exists := sub.watched[userID]; exists {
+			continue
+		}
+		added = append(added, userID)
+	}
+	slices.SortFunc(added, func(a, b uuid.UUID) int {
+		switch {
+		case a.String() < b.String():
+			return -1
+		case a.String() > b.String():
+			return 1
+		default:
+			return 0
+		}
+	})
+	return added
 }

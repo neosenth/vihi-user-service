@@ -3,6 +3,7 @@ package presence
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -18,10 +19,23 @@ const (
 	sessionKeyTTL     = sessionTTL * 2
 	lastActiveKeyTTL  = 30 * 24 * time.Hour
 	invalidationTopic = "presence:invalidate"
+	maxWatchedUserIDs = 256
 )
 
+var ErrWatchLimitExceeded = errors.New("presence watch limit exceeded")
+
+type presenceRepository interface {
+	GetActivityStatusSettings(context.Context, uuid.UUID) (Settings, error)
+	UpsertActivityStatusSettings(context.Context, uuid.UUID, bool) error
+	UpsertPresenceState(context.Context, uuid.UUID, time.Time) error
+	GetPresenceStateBatch(context.Context, []uuid.UUID) (map[uuid.UUID]time.Time, error)
+	GetActivityStatusSettingsBatch(context.Context, []uuid.UUID) (map[uuid.UUID]bool, error)
+	GetBlockedMap(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID]bool, error)
+	GetMutualFollowMap(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID]bool, error)
+}
+
 type Service struct {
-	repo      *Repository
+	repo      presenceRepository
 	hub       *Hub
 	redis     *redis.Client
 	keyPrefix string
@@ -87,11 +101,30 @@ func (s *Service) UpdateActivityStatusSettings(ctx context.Context, userID uuid.
 }
 
 func (s *Service) RegisterSubscriber(viewerID uuid.UUID, sessionID string) *Subscriber {
-	return s.hub.Register(viewerID, sessionID)
+	sub := s.hub.Register(viewerID, sessionID)
+	log.Printf(
+		"[presence] subscriber registered viewer=%s session=%s active_subscribers=%d",
+		viewerID,
+		sessionID,
+		s.hub.ActiveSubscriberCount(),
+	)
+	return sub
 }
 
 func (s *Service) UnregisterSubscriber(sub *Subscriber) {
+	if sub != nil {
+		log.Printf(
+			"[presence] subscriber unregistering viewer=%s session=%s watch_count=%d",
+			sub.ViewerID,
+			sub.ID,
+			s.hub.WatchCount(sub),
+		)
+	}
 	s.hub.Unregister(sub)
+	log.Printf(
+		"[presence] subscriber unregistered active_subscribers=%d",
+		s.hub.ActiveSubscriberCount(),
+	)
 }
 
 func (s *Service) SendReady(sub *Subscriber, sessionID string) {
@@ -112,18 +145,68 @@ func (s *Service) SendKeepalive(sub *Subscriber) {
 }
 
 func (s *Service) ReplaceWatchSet(ctx context.Context, sub *Subscriber, userIDs []uuid.UUID) error {
-	s.hub.ReplaceWatchSet(sub, userIDs)
-	return s.pushSnapshot(ctx, sub)
+	if len(userIDs) > maxWatchedUserIDs {
+		log.Printf(
+			"[presence] watch_replace_rejected viewer=%s session=%s requested=%d limit=%d",
+			sub.ViewerID,
+			sub.ID,
+			len(userIDs),
+			maxWatchedUserIDs,
+		)
+		return ErrWatchLimitExceeded
+	}
+
+	added, removed := s.hub.ReplaceWatchSet(sub, userIDs)
+	log.Printf(
+		"[presence] watch_replace viewer=%s session=%s watch_count=%d added=%d removed=%d",
+		sub.ViewerID,
+		sub.ID,
+		s.hub.WatchCount(sub),
+		len(added),
+		len(removed),
+	)
+
+	if !sub.presence.hasBootstrapped() {
+		return s.pushBootstrapSnapshot(ctx, sub)
+	}
+	return s.pushDeltaForChange(ctx, sub, added, removed)
 }
 
 func (s *Service) AddWatched(ctx context.Context, sub *Subscriber, userIDs []uuid.UUID) error {
-	s.hub.AddWatched(sub, userIDs)
-	return s.pushSnapshot(ctx, sub)
+	pendingAdditions := s.hub.NewWatchIDs(sub, userIDs)
+	if s.hub.WatchCount(sub)+len(pendingAdditions) > maxWatchedUserIDs {
+		log.Printf(
+			"[presence] watch_add_rejected viewer=%s session=%s requested=%d pending=%d limit=%d",
+			sub.ViewerID,
+			sub.ID,
+			len(userIDs),
+			len(pendingAdditions),
+			maxWatchedUserIDs,
+		)
+		return ErrWatchLimitExceeded
+	}
+
+	added := s.hub.AddWatched(sub, userIDs)
+	log.Printf(
+		"[presence] watch_add viewer=%s session=%s watch_count=%d added=%d",
+		sub.ViewerID,
+		sub.ID,
+		s.hub.WatchCount(sub),
+		len(added),
+	)
+	return s.pushDeltaForChange(ctx, sub, added, nil)
 }
 
 func (s *Service) RemoveWatched(ctx context.Context, sub *Subscriber, userIDs []uuid.UUID) error {
-	s.hub.RemoveWatched(sub, userIDs)
-	return s.pushSnapshot(ctx, sub)
+	removed := s.hub.RemoveWatched(sub, userIDs)
+	log.Printf(
+		"[presence] watch_remove viewer=%s session=%s watch_count=%d removed=%d",
+		sub.ViewerID,
+		sub.ID,
+		s.hub.WatchCount(sub),
+		len(removed),
+	)
+	return s.pushDeltaForChange(ctx, sub, nil, removed)
 }
 
 func (s *Service) StartSession(ctx context.Context, userID uuid.UUID, sessionID string) error {
@@ -289,17 +372,36 @@ func (s *Service) pushSnapshot(ctx context.Context, sub *Subscriber) error {
 	if err != nil {
 		return err
 	}
+	sub.presence.applySnapshot(entries)
 	s.hub.SendEvent(sub, StreamEvent{Snapshot: entries})
+	log.Printf(
+		"[presence] snapshot_sent viewer=%s session=%s rows=%d watch_count=%d active_subscribers=%d",
+		sub.ViewerID,
+		sub.ID,
+		len(entries),
+		s.hub.WatchCount(sub),
+		s.hub.ActiveSubscriberCount(),
+	)
 	return nil
 }
 
 func (s *Service) refreshImpactedSubscribers(ctx context.Context, userIDs []uuid.UUID) {
-	for _, sub := range s.hub.ImpactedSubscribers(userIDs) {
+	impacted := s.hub.ImpactedSubscribers(userIDs)
+	log.Printf(
+		"[presence] invalidation_fanout users=%d impacted_subscribers=%d",
+		len(userIDs),
+		len(impacted),
+	)
+	for _, sub := range impacted {
 		subscriber := sub
 		go func() {
+			impactedUserIDs := s.impactedWatchIDs(subscriber, userIDs)
+			if len(impactedUserIDs) == 0 {
+				return
+			}
 			refreshCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if err := s.pushSnapshot(refreshCtx, subscriber); err != nil {
+			if err := s.pushDeltaForWatchedIDs(refreshCtx, subscriber, impactedUserIDs); err != nil {
 				log.Printf("[presence] snapshot refresh failed for viewer=%s session=%s: %v", subscriber.ViewerID, subscriber.ID, err)
 			}
 		}()
@@ -419,4 +521,113 @@ func uniqueUserIDs(userIDs []uuid.UUID) []uuid.UUID {
 		unique = append(unique, userID)
 	}
 	return unique
+}
+
+func (s *Service) impactedWatchIDs(sub *Subscriber, userIDs []uuid.UUID) []uuid.UUID {
+	if sub == nil {
+		return nil
+	}
+
+	watchedIDs := s.hub.WatchedIDs(sub)
+	if len(watchedIDs) == 0 {
+		return nil
+	}
+
+	invalidated := make(map[uuid.UUID]struct{}, len(userIDs))
+	for _, userID := range userIDs {
+		if userID != uuid.Nil {
+			invalidated[userID] = struct{}{}
+		}
+	}
+
+	if _, viewerChanged := invalidated[sub.ViewerID]; viewerChanged {
+		return watchedIDs
+	}
+
+	impacted := make([]uuid.UUID, 0, len(watchedIDs))
+	for _, watchedID := range watchedIDs {
+		if _, ok := invalidated[watchedID]; ok {
+			impacted = append(impacted, watchedID)
+		}
+	}
+	return impacted
+}
+
+func (s *Service) pushBootstrapSnapshot(ctx context.Context, sub *Subscriber) error {
+	return s.pushSnapshot(ctx, sub)
+}
+
+func (s *Service) pushDeltaForWatchedIDs(
+	ctx context.Context,
+	sub *Subscriber,
+	userIDs []uuid.UUID,
+) error {
+	if sub == nil {
+		return nil
+	}
+	targetIDs := uniqueUserIDs(userIDs)
+	if len(targetIDs) == 0 {
+		return nil
+	}
+	entries, err := s.GetVisiblePresenceEntries(ctx, sub.ViewerID, targetIDs)
+	if err != nil {
+		return err
+	}
+	return s.sendDelta(sub, entries, nil)
+}
+
+func (s *Service) pushDeltaForChange(
+	ctx context.Context,
+	sub *Subscriber,
+	added []uuid.UUID,
+	removed []uuid.UUID,
+) error {
+	if sub == nil {
+		return nil
+	}
+	added = uniqueUserIDs(added)
+	removed = uniqueUserIDs(removed)
+	if len(added) == 0 && len(removed) == 0 {
+		return nil
+	}
+
+	var entries []Entry
+	if len(added) > 0 {
+		var err error
+		entries, err = s.GetVisiblePresenceEntries(ctx, sub.ViewerID, added)
+		if err != nil {
+			return err
+		}
+	}
+	return s.sendDelta(sub, entries, removed)
+}
+
+func (s *Service) sendDelta(
+	sub *Subscriber,
+	upserts []Entry,
+	removed []uuid.UUID,
+) error {
+	if sub == nil {
+		return nil
+	}
+	changedUpserts, changedRemoved := sub.presence.applyDelta(upserts, removed)
+	if len(changedUpserts) == 0 && len(changedRemoved) == 0 {
+		return nil
+	}
+	s.hub.SendEvent(sub, StreamEvent{
+		Delta: &DeltaEvent{
+			Upserts:        changedUpserts,
+			RemovedUserIDs: changedRemoved,
+		},
+	})
+	log.Printf(
+		"[presence] delta_sent viewer=%s session=%s upserts=%d removed=%d watch_count=%d active_subscribers=%d",
+		sub.ViewerID,
+		sub.ID,
+		len(changedUpserts),
+		len(changedRemoved),
+		s.hub.WatchCount(sub),
+		s.hub.ActiveSubscriberCount(),
+	)
+	return nil
 }

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"connectrpc.com/connect"
@@ -9,6 +10,7 @@ import (
 
 	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
 
+	"vihi-user-service/internal/presence"
 	"vihi-user-service/pkg/errutil"
 )
 
@@ -131,6 +133,9 @@ func (h *UserHandler) PresenceStream(
 				return parseErr
 			}
 			if replaceErr := presenceService.ReplaceWatchSet(ctx, sub, ids); replaceErr != nil {
+				if errors.Is(replaceErr, presence.ErrWatchLimitExceeded) {
+					return connect.NewError(connect.CodeInvalidArgument, replaceErr)
+				}
 				return errutil.NewInternalError(ctx, replaceErr.Error())
 			}
 		case *userv1.PresenceCommand_WatchAdd:
@@ -139,6 +144,9 @@ func (h *UserHandler) PresenceStream(
 				return parseErr
 			}
 			if addErr := presenceService.AddWatched(ctx, sub, ids); addErr != nil {
+				if errors.Is(addErr, presence.ErrWatchLimitExceeded) {
+					return connect.NewError(connect.CodeInvalidArgument, addErr)
+				}
 				return errutil.NewInternalError(ctx, addErr.Error())
 			}
 		case *userv1.PresenceCommand_WatchRemove:

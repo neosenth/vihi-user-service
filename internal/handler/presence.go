@@ -67,6 +67,23 @@ func streamEventToProto(event presence.StreamEvent) *userv1.PresenceEvent {
 				},
 			},
 		}
+	case event.Delta != nil:
+		upserts := make([]*userv1.PresenceEntry, 0, len(event.Delta.Upserts))
+		for _, entry := range event.Delta.Upserts {
+			upserts = append(upserts, presenceEntryToProto(entry))
+		}
+		removed := make([]string, 0, len(event.Delta.RemovedUserIDs))
+		for _, userID := range event.Delta.RemovedUserIDs {
+			removed = append(removed, userID.String())
+		}
+		return &userv1.PresenceEvent{
+			Event: &userv1.PresenceEvent_Delta{
+				Delta: &userv1.PresenceDelta{
+					Upserts:        upserts,
+					RemovedUserIds: removed,
+				},
+			},
+		}
 	default:
 		entries := make([]*userv1.PresenceEntry, 0, len(event.Snapshot))
 		for _, entry := range event.Snapshot {
