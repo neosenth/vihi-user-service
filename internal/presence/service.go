@@ -136,10 +136,11 @@ func (s *Service) SendReady(sub *Subscriber, sessionID string) {
 	})
 }
 
-func (s *Service) SendKeepalive(sub *Subscriber) {
+func (s *Service) SendPong(sub *Subscriber, clientTimeMs int64) {
 	s.hub.SendEvent(sub, StreamEvent{
-		Keepalive: &KeepaliveEvent{
+		Pong: &PongEvent{
 			ServerTimeMs: time.Now().UnixMilli(),
+			ClientTimeMs: clientTimeMs,
 		},
 	})
 }
@@ -211,7 +212,7 @@ func (s *Service) RemoveWatched(ctx context.Context, sub *Subscriber, userIDs []
 
 func (s *Service) StartSession(ctx context.Context, userID uuid.UUID, sessionID string) error {
 	wasOnline, _ := s.isUserOnline(ctx, userID)
-	if err := s.touchSession(ctx, userID, sessionID); err != nil {
+	if err := s.TouchSession(ctx, userID, sessionID); err != nil {
 		return err
 	}
 	if !wasOnline {
@@ -220,8 +221,12 @@ func (s *Service) StartSession(ctx context.Context, userID uuid.UUID, sessionID 
 	return nil
 }
 
-func (s *Service) Heartbeat(ctx context.Context, userID uuid.UUID, sessionID string) error {
+func (s *Service) TouchSession(ctx context.Context, userID uuid.UUID, sessionID string) error {
 	return s.touchSession(ctx, userID, sessionID)
+}
+
+func (s *Service) Ping(ctx context.Context, userID uuid.UUID, sessionID string) error {
+	return s.TouchSession(ctx, userID, sessionID)
 }
 
 func (s *Service) EndSession(ctx context.Context, userID uuid.UUID, sessionID string) error {

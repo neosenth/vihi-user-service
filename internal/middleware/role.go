@@ -13,8 +13,9 @@ import (
 type contextKey string
 
 const (
-	UserIDKey contextKey = "user_id"
-	RoleKey   contextKey = "role"
+	UserIDKey        contextKey = "user_id"
+	RoleKey          contextKey = "role"
+	StreamSessionKey contextKey = "stream_session_id"
 )
 
 // GetUserIDFromContext extracts user ID from context
@@ -33,11 +34,27 @@ func GetRoleFromContext(ctx context.Context) string {
 	return ""
 }
 
+// GetStreamSessionIDFromContext extracts the gateway stream session id from context.
+func GetStreamSessionIDFromContext(ctx context.Context) string {
+	if streamSessionID, ok := ctx.Value(StreamSessionKey).(string); ok {
+		return streamSessionID
+	}
+	return ""
+}
+
 // SetUserContext adds user ID and role to context
 func SetUserContext(ctx context.Context, userID, role string) context.Context {
 	ctx = context.WithValue(ctx, UserIDKey, userID)
 	ctx = context.WithValue(ctx, RoleKey, role)
 	return ctx
+}
+
+// SetStreamSessionContext stores the gateway-stamped stream session id in context.
+func SetStreamSessionContext(ctx context.Context, streamSessionID string) context.Context {
+	if streamSessionID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, StreamSessionKey, streamSessionID)
 }
 
 // RequireRoles creates an interceptor that requires the user to have one of the specified roles

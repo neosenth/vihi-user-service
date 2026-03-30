@@ -165,7 +165,7 @@ func TestReplaceWatchSetBootstrapsOnceThenDiffs(t *testing.T) {
 	require.NoError(t, service.ReplaceWatchSet(ctx, sub, []uuid.UUID{userB, userC}))
 	delta := receiveEvent(t, sub)
 	require.Nil(t, delta.Ready)
-	require.Nil(t, delta.Keepalive)
+	require.Nil(t, delta.Pong)
 	require.Nil(t, delta.Snapshot)
 	require.NotNil(t, delta.Delta)
 	require.Len(t, delta.Delta.Upserts, 1)

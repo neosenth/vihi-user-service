@@ -59,11 +59,12 @@ func streamEventToProto(event presence.StreamEvent) *userv1.PresenceEvent {
 				},
 			},
 		}
-	case event.Keepalive != nil:
+	case event.Pong != nil:
 		return &userv1.PresenceEvent{
-			Event: &userv1.PresenceEvent_Keepalive{
-				Keepalive: &userv1.Keepalive{
-					ServerTimeMs: event.Keepalive.ServerTimeMs,
+			Event: &userv1.PresenceEvent_Pong{
+				Pong: &userv1.Pong{
+					ServerTimeMs: event.Pong.ServerTimeMs,
+					ClientTimeMs: event.Pong.ClientTimeMs,
 				},
 			},
 		}

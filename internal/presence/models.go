@@ -27,10 +27,10 @@ type Settings struct {
 }
 
 type StreamEvent struct {
-	Ready     *ReadyEvent
-	Snapshot  []Entry
-	Delta     *DeltaEvent
-	Keepalive *KeepaliveEvent
+	Ready    *ReadyEvent
+	Snapshot []Entry
+	Delta    *DeltaEvent
+	Pong     *PongEvent
 }
 
 type DeltaEvent struct {
@@ -43,8 +43,9 @@ type ReadyEvent struct {
 	ServerTimeMs int64
 }
 
-type KeepaliveEvent struct {
+type PongEvent struct {
 	ServerTimeMs int64
+	ClientTimeMs int64
 }
 
 type invalidationMessage struct {

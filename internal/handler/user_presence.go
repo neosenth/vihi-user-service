@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"log"
 	"time"
 
 	"connectrpc.com/connect"
@@ -10,11 +11,12 @@ import (
 
 	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
 
+	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/presence"
 	"vihi-user-service/pkg/errutil"
 )
 
-const presenceKeepaliveInterval = 25 * time.Second
+const presenceSessionRefreshInterval = 20 * time.Second
 
 func (h *UserHandler) GetActivityStatusSettings(
 	ctx context.Context,
@@ -75,6 +77,11 @@ func (h *UserHandler) PresenceStream(
 	if err != nil {
 		return err
 	}
+	streamSessionID := middleware.GetStreamSessionIDFromContext(ctx)
+	start := time.Now()
+	var streamErr error
+
+	log.Printf("[presence-stream] open user=%s stream_session=%s", userID, streamSessionID)
 	sessionID := uuid.NewString()
 	if err := presenceService.StartSession(ctx, userID, sessionID); err != nil {
 		return errutil.NewInternalError(ctx, err.Error())
@@ -88,45 +95,79 @@ func (h *UserHandler) PresenceStream(
 		defer close(done)
 		for event := range sub.Send() {
 			if err := stream.Send(streamEventToProto(event)); err != nil {
+				log.Printf(
+					"[presence-stream] send loop exiting user=%s session=%s stream_session=%s err=%v",
+					userID,
+					sessionID,
+					streamSessionID,
+					err,
+				)
 				return
 			}
 		}
 	}()
 
-	keepaliveTicker := time.NewTicker(presenceKeepaliveInterval)
-	keepaliveStop := make(chan struct{})
+	sessionRefreshTicker := time.NewTicker(presenceSessionRefreshInterval)
+	sessionRefreshStop := make(chan struct{})
 	go func() {
-		defer keepaliveTicker.Stop()
+		defer sessionRefreshTicker.Stop()
 		for {
 			select {
-			case <-keepaliveStop:
+			case <-sessionRefreshStop:
 				return
-			case <-keepaliveTicker.C:
-				presenceService.SendKeepalive(sub)
+			case <-ctx.Done():
+				return
+			case <-sessionRefreshTicker.C:
+				if touchErr := presenceService.TouchSession(ctx, userID, sessionID); touchErr != nil {
+					log.Printf(
+						"[presence-stream] session refresh failed user=%s session=%s stream_session=%s err=%v",
+						userID,
+						sessionID,
+						streamSessionID,
+						touchErr,
+					)
+				}
 			}
 		}
 	}()
 
 	defer func() {
-		close(keepaliveStop)
+		close(sessionRefreshStop)
 		presenceService.UnregisterSubscriber(sub)
 		<-done
 		detachedCtx := context.WithoutCancel(ctx)
 		_ = presenceService.EndSession(detachedCtx, userID, sessionID)
+		log.Printf(
+			"[presence-stream] close user=%s session=%s stream_session=%s duration=%s reason=%s",
+			userID,
+			sessionID,
+			streamSessionID,
+			time.Since(start).Round(time.Millisecond),
+			presenceStreamCloseReason(streamErr, ctx.Err()),
+		)
 	}()
 
 	for {
 		command, err := stream.Receive()
 		if err != nil {
+			streamErr = err
+			log.Printf(
+				"[presence-stream] receive loop exiting user=%s session=%s stream_session=%s reason=%s err=%v",
+				userID,
+				sessionID,
+				streamSessionID,
+				presenceStreamCloseReason(err, ctx.Err()),
+				err,
+			)
 			return err
 		}
 
 		switch payload := command.Command.(type) {
-		case *userv1.PresenceCommand_Heartbeat:
-			if heartbeatErr := presenceService.Heartbeat(ctx, userID, sessionID); heartbeatErr != nil {
-				return errutil.NewInternalError(ctx, heartbeatErr.Error())
+		case *userv1.PresenceCommand_Ping:
+			if pingErr := presenceService.Ping(ctx, userID, sessionID); pingErr != nil {
+				return errutil.NewInternalError(ctx, pingErr.Error())
 			}
-			_ = payload
+			presenceService.SendPong(sub, payload.Ping.GetClientTimeMs())
 		case *userv1.PresenceCommand_WatchReplace:
 			ids, parseErr := parsePresenceUserIDs(payload.WatchReplace.GetUserIds())
 			if parseErr != nil {
@@ -160,5 +201,18 @@ func (h *UserHandler) PresenceStream(
 		default:
 			continue
 		}
+	}
+}
+
+func presenceStreamCloseReason(streamErr, ctxErr error) string {
+	switch {
+	case errors.Is(streamErr, context.Canceled), errors.Is(ctxErr, context.Canceled):
+		return "context_canceled"
+	case errors.Is(streamErr, context.DeadlineExceeded), errors.Is(ctxErr, context.DeadlineExceeded):
+		return "context_deadline_exceeded"
+	case streamErr != nil:
+		return "stream_error"
+	default:
+		return "completed"
 	}
 }

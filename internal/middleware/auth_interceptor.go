@@ -19,6 +19,7 @@ const (
 	HeaderUserUsername  = "X-User-Username"
 	HeaderUserRole      = "X-User-Role"
 	HeaderAuthenticated = "X-Authenticated"
+	HeaderStreamSession = "X-Stream-Session-ID"
 )
 
 // Headers for service-to-service communication
@@ -145,6 +146,7 @@ func (i *AuthInterceptor) authorize(ctx context.Context, procedure string, heade
 	if clientIP != "" {
 		ctx = contextutil.WithClientIP(ctx, clientIP)
 	}
+	ctx = SetStreamSessionContext(ctx, headerGet(HeaderStreamSession))
 
 	return ctx, nil
 }
