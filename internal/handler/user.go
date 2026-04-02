@@ -27,14 +27,16 @@ import (
 type UserHandler struct {
 	service         *service.UserService
 	presenceService *presence.Service
+	gigClient       profileShareSummaryClient
 	config          *config.Config
 }
 
 // NewUserHandler creates a new instance of UserHandler with the provided service and configuration.
-func NewUserHandler(service *service.UserService, presenceService *presence.Service, cfg *config.Config) *UserHandler {
+func NewUserHandler(service *service.UserService, presenceService *presence.Service, gigClient profileShareSummaryClient, cfg *config.Config) *UserHandler {
 	return &UserHandler{
 		service:         service,
 		presenceService: presenceService,
+		gigClient:       gigClient,
 		config:          cfg,
 	}
 }
@@ -1222,6 +1224,17 @@ func (h *UserHandler) GetUserByUsername(ctx context.Context, req *connect.Reques
 	return connect.NewResponse(&userv1.GetUserByUsernameResponse{
 		User: toPublicUserWithFollowing(user, isFollowing),
 	}), nil
+}
+
+func (h *UserHandler) GetProfileSharePreview(
+	ctx context.Context,
+	req *connect.Request[userv1.GetProfileSharePreviewRequest],
+) (*connect.Response[userv1.GetProfileSharePreviewResponse], error) {
+	resp, err := buildProfileSharePreview(ctx, h.service, h.gigClient, req.Msg)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(resp), nil
 }
 
 // GetUserSummaries returns minimal user info by IDs (e.g. for feed creator display). Requires auth. Capped at 100 IDs per request.

@@ -15,7 +15,8 @@ import (
 const serviceNameHeader = "X-Service-Name"
 
 type GigClient struct {
-	client gigv1connect.InternalGigServiceClient
+	internalClient gigv1connect.InternalGigServiceClient
+	publicClient   gigv1connect.GigServiceClient
 }
 
 func NewGigClient(baseURL string, timeout time.Duration) *GigClient {
@@ -24,7 +25,8 @@ func NewGigClient(baseURL string, timeout time.Duration) *GigClient {
 	}
 	httpClient := &http.Client{Timeout: timeout}
 	return &GigClient{
-		client: gigv1connect.NewInternalGigServiceClient(httpClient, baseURL, connect.WithGRPC()),
+		internalClient: gigv1connect.NewInternalGigServiceClient(httpClient, baseURL, connect.WithGRPC()),
+		publicClient:   gigv1connect.NewGigServiceClient(httpClient, baseURL, connect.WithGRPC()),
 	}
 }
 
@@ -34,9 +36,24 @@ func (c *GigClient) CanBlockUsers(ctx context.Context, blockerID, blockedID uuid
 		BlockedId: blockedID.String(),
 	})
 	req.Header().Set(serviceNameHeader, "user-service")
-	resp, err := c.client.CanBlockUsers(ctx, req)
+	resp, err := c.internalClient.CanBlockUsers(ctx, req)
 	if err != nil {
 		return false, "", "", fmt.Errorf("internal gig can block users: %w", err)
 	}
 	return resp.Msg.GetAllowed(), resp.Msg.GetReasonCode(), resp.Msg.GetMessage(), nil
+}
+
+func (c *GigClient) GetUserRatingSummary(ctx context.Context, userID uuid.UUID) (*gigv1.UserRatingSummary, error) {
+	req := connect.NewRequest(&gigv1.GetUserRatingSummaryRequest{
+		UserId: userID.String(),
+	})
+	req.Header().Set(serviceNameHeader, "user-service")
+	resp, err := c.publicClient.GetUserRatingSummary(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("gig get user rating summary: %w", err)
+	}
+	if resp.Msg == nil || resp.Msg.Summary == nil {
+		return &gigv1.UserRatingSummary{UserId: userID.String()}, nil
+	}
+	return resp.Msg.Summary, nil
 }

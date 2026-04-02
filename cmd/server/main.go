@@ -227,12 +227,12 @@ func main() {
 
 	// Create Connect Handler
 	path, userH := userv1connect.NewUserServiceHandler(
-		handler.NewUserHandler(userService, presenceService, cfg),
+		handler.NewUserHandler(userService, presenceService, gigClient, cfg),
 		connect.WithInterceptors(interceptors...),
 	)
 
 	// Create Internal User Service Handler (service-to-service only)
-	internalUserHandler := handler.NewInternalUserServiceHandler(userService, presenceService, cfg)
+	internalUserHandler := handler.NewInternalUserServiceHandler(userService, presenceService, gigClient, cfg)
 	internalPath, internalH := userv1connect.NewInternalUserServiceHandler(
 		internalUserHandler,
 		connect.WithInterceptors(interceptors...),

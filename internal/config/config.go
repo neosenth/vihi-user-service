@@ -331,6 +331,10 @@ func Load() *Config {
 			Limit:  getEnvAsInt("RL_GET_USER_BY_USERNAME_LIMIT", 30),
 			Window: getEnvAsDuration("RL_GET_USER_BY_USERNAME_WINDOW", 10*time.Minute),
 		},
+		"/user.v1.UserService/GetProfileSharePreview": {
+			Limit:  getEnvAsInt("RL_GET_PROFILE_SHARE_PREVIEW_LIMIT", 30),
+			Window: getEnvAsDuration("RL_GET_PROFILE_SHARE_PREVIEW_WINDOW", 10*time.Minute),
+		},
 	}
 
 	// Initialize Public Endpoints
@@ -349,6 +353,7 @@ func Load() *Config {
 		"/user.v1.UserService/ConfirmForgotPassword":     true,
 		"/user.v1.UserService/CheckUsernameAvailability": true,
 		"/user.v1.UserService/GetUserByUsername":         true,
+		"/user.v1.UserService/GetProfileSharePreview":    true,
 		"/user.v1.UserService/RefreshToken":              true,
 	}
 
@@ -364,16 +369,17 @@ func Load() *Config {
 
 	// Initialize Internal Endpoints (service-to-service only, NOT accessible via gateway)
 	cfg.Service.InternalEndpoints = map[string]bool{
-		"/user.v1.InternalUserService/ValidateToken":         true, // Gateway JWT validation
-		"/user.v1.InternalUserService/GetUser":               true, // Service-to-service user lookup
-		"/user.v1.InternalUserService/GetUsersBatch":         true, // Batch user lookup
-		"/user.v1.InternalUserService/GetUserByUsername":     true, // Lookup by username
-		"/user.v1.InternalUserService/SearchUsers":           true, // Search users
-		"/user.v1.InternalUserService/GetFollowers":          true, // Followers list (e.g. notification fan-out)
-		"/user.v1.InternalUserService/GetFollowing":          true, // Following list (e.g. feed service for following feed)
-		"/user.v1.InternalUserService/GetPresenceEntries":    true, // Raw presence lookup for backend workflows
-		"/user.v1.InternalUserService/GetBlockStatus":        true, // Canonical block-policy lookup
-		"/user.v1.InternalUserService/BatchGetBlockStatuses": true, // Batch block-policy lookup
+		"/user.v1.InternalUserService/ValidateToken":          true, // Gateway JWT validation
+		"/user.v1.InternalUserService/GetUser":                true, // Service-to-service user lookup
+		"/user.v1.InternalUserService/GetUsersBatch":          true, // Batch user lookup
+		"/user.v1.InternalUserService/GetUserByUsername":      true, // Lookup by username
+		"/user.v1.InternalUserService/GetProfileSharePreview": true, // Share-link profile preview lookup
+		"/user.v1.InternalUserService/SearchUsers":            true, // Search users
+		"/user.v1.InternalUserService/GetFollowers":           true, // Followers list (e.g. notification fan-out)
+		"/user.v1.InternalUserService/GetFollowing":           true, // Following list (e.g. feed service for following feed)
+		"/user.v1.InternalUserService/GetPresenceEntries":     true, // Raw presence lookup for backend workflows
+		"/user.v1.InternalUserService/GetBlockStatus":         true, // Canonical block-policy lookup
+		"/user.v1.InternalUserService/BatchGetBlockStatuses":  true, // Batch block-policy lookup
 	}
 
 	if err := cfg.Validate(); err != nil {

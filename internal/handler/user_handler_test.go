@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	gigv1 "git.xsenth.com/neosenth/vihi-gen-go/gig/v1"
 	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
 
 	"vihi-user-service/internal/config"
@@ -99,6 +100,38 @@ func TestUserHandler_CheckUsernameAvailability_Success(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.True(t, resp.Msg.Available)
+}
+
+func TestUserHandler_GetProfileSharePreview_ByUserID(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	ctx := context.Background()
+	userID := uuid.New()
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:        userID,
+		Username:  "preview-user",
+		FirstName: strPtr("Preview"),
+		LastName:  strPtr("User"),
+		Bio:       strPtr("Hello there"),
+		AvatarURL: strPtr("https://cdn.example.com/avatar.jpg"),
+		Role:      models.RoleUser,
+		Verified:  true,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}))
+
+	resp, err := h.GetProfileSharePreview(ctx, connect.NewRequest(&userv1.GetProfileSharePreviewRequest{
+		UserId: userID.String(),
+	}))
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, userID.String(), resp.Msg.UserId)
+	assert.Equal(t, "preview-user", resp.Msg.Username)
+	assert.Equal(t, "Preview User", resp.Msg.DisplayName)
+	assert.Equal(t, "Hello there", resp.Msg.Bio)
+	assert.Equal(t, "https://cdn.example.com/avatar.jpg", resp.Msg.AvatarUrl)
+	assert.Equal(t, float32(4.8), resp.Msg.AvgRating)
+	assert.Equal(t, int32(12), resp.Msg.TotalRatings)
+	assert.Equal(t, int32(9), resp.Msg.GigsDone)
 }
 
 func TestUserHandler_SearchUsers_EmptyQuery(t *testing.T) {
@@ -198,6 +231,30 @@ func TestInternalUserServiceHandler_GetUserByUsername_Empty(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
+func TestInternalUserServiceHandler_GetProfileSharePreview_ByUsername(t *testing.T) {
+	ih, userRepo := mustNewInternalUserHandlerWithFakes(t)
+	ctx := context.Background()
+	userID := uuid.New()
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:        userID,
+		Username:  "worker123",
+		Role:      models.RoleUser,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}))
+
+	resp, err := ih.GetProfileSharePreview(ctx, connect.NewRequest(&userv1.GetProfileSharePreviewRequest{
+		Username: "worker123",
+	}))
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, userID.String(), resp.Msg.UserId)
+	assert.Equal(t, "worker123", resp.Msg.Username)
+	assert.Equal(t, "worker123", resp.Msg.DisplayName)
+	assert.Equal(t, float32(4.8), resp.Msg.AvgRating)
+	assert.Equal(t, int32(9), resp.Msg.GigsDone)
+}
+
 func TestInternalUserServiceHandler_SearchUsers_EmptyQuery(t *testing.T) {
 	ih := mustNewInternalUserHandler(t)
 	ctx := context.Background()
@@ -259,7 +316,7 @@ func mustNewUserHandlerWithFakes(t *testing.T) (*UserHandler, *service.FakeUserR
 	t.Helper()
 	cfg := service.DefaultTestConfig()
 	svc, userRepo := mustNewUserServiceForHandlerWithFakes(t, cfg)
-	return NewUserHandler(svc, nil, cfg), userRepo
+	return NewUserHandler(svc, nil, fakeProfileShareSummaryClient{}, cfg), userRepo
 }
 
 func mustNewInternalUserHandler(t *testing.T) *InternalUserServiceHandler {
@@ -271,7 +328,7 @@ func mustNewInternalUserHandlerWithFakes(t *testing.T) (*InternalUserServiceHand
 	t.Helper()
 	cfg := service.DefaultTestConfig()
 	svc, userRepo := mustNewUserServiceForHandlerWithFakes(t, cfg)
-	return NewInternalUserServiceHandler(svc, nil, cfg), userRepo
+	return NewInternalUserServiceHandler(svc, nil, fakeProfileShareSummaryClient{}, cfg), userRepo
 }
 
 func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*service.UserService, *service.FakeUserRepo) {
@@ -294,3 +351,15 @@ func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*s
 }
 
 func strPtr(s string) *string { return &s }
+
+type fakeProfileShareSummaryClient struct{}
+
+func (fakeProfileShareSummaryClient) GetUserRatingSummary(_ context.Context, userID uuid.UUID) (*gigv1.UserRatingSummary, error) {
+	return &gigv1.UserRatingSummary{
+		UserId:                userID.String(),
+		AvgRating:             4.8,
+		TotalRatings:          12,
+		CompletedGigsAsWorker: 6,
+		CompletedGigsAsPoster: 3,
+	}, nil
+}

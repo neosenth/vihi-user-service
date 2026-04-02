@@ -21,14 +21,16 @@ import (
 type InternalUserServiceHandler struct {
 	service         *service.UserService
 	presenceService *presence.Service
+	gigClient       profileShareSummaryClient
 	config          *config.Config
 }
 
 // NewInternalUserServiceHandler creates a new internal user service handler.
-func NewInternalUserServiceHandler(svc *service.UserService, presenceService *presence.Service, cfg *config.Config) *InternalUserServiceHandler {
+func NewInternalUserServiceHandler(svc *service.UserService, presenceService *presence.Service, gigClient profileShareSummaryClient, cfg *config.Config) *InternalUserServiceHandler {
 	return &InternalUserServiceHandler{
 		service:         svc,
 		presenceService: presenceService,
+		gigClient:       gigClient,
 		config:          cfg,
 	}
 }
@@ -121,6 +123,17 @@ func (h *InternalUserServiceHandler) GetUserByUsername(
 	return connect.NewResponse(&userv1.GetUserByUsernameResponse{
 		User: toPublicUser(user),
 	}), nil
+}
+
+func (h *InternalUserServiceHandler) GetProfileSharePreview(
+	ctx context.Context,
+	req *connect.Request[userv1.GetProfileSharePreviewRequest],
+) (*connect.Response[userv1.GetProfileSharePreviewResponse], error) {
+	resp, err := buildProfileSharePreview(ctx, h.service, h.gigClient, req.Msg)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(resp), nil
 }
 
 // SearchUsers searches users by query (service-to-service only).
