@@ -310,11 +310,11 @@ func (h *InternalUserServiceHandler) GetBlockStatus(
 	if err != nil {
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid target user id format", map[string]string{"targetUserId": "must be a valid UUID"})
 	}
-	blocked, err := h.service.IsBlockedEither(ctx, requesterID, targetID)
+	resp, err := blockStatusResponse(ctx, h.service, requesterID, targetID)
 	if err != nil {
 		return nil, errutil.NewInternalError(ctx, err.Error())
 	}
-	return connect.NewResponse(&userv1.GetBlockStatusResponse{Blocked: blocked}), nil
+	return connect.NewResponse(resp), nil
 }
 
 func (h *InternalUserServiceHandler) BatchGetBlockStatuses(

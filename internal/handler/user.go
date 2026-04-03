@@ -1495,6 +1495,44 @@ func (h *UserHandler) UnblockUser(ctx context.Context, req *connect.Request[user
 	}), nil
 }
 
+func blockStatusResponse(
+	ctx context.Context,
+	svc *service.UserService,
+	requesterID uuid.UUID,
+	targetID uuid.UUID,
+) (*userv1.GetBlockStatusResponse, error) {
+	requesterBlockedTarget, err := svc.IsBlocked(ctx, requesterID, targetID)
+	if err != nil {
+		return nil, errutil.NewInternalError(ctx, err.Error())
+	}
+	targetBlockedRequester, err := svc.IsBlocked(ctx, targetID, requesterID)
+	if err != nil {
+		return nil, errutil.NewInternalError(ctx, err.Error())
+	}
+	return &userv1.GetBlockStatusResponse{
+		Blocked:                requesterBlockedTarget || targetBlockedRequester,
+		RequesterBlockedTarget: requesterBlockedTarget,
+		TargetBlockedRequester: targetBlockedRequester,
+	}, nil
+}
+
+func (h *UserHandler) GetBlockStatus(ctx context.Context, req *connect.Request[userv1.GetBlockStatusRequest]) (*connect.Response[userv1.GetBlockStatusResponse], error) {
+	requesterID, err := uuid.Parse(req.Msg.GetRequesterId())
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid requester id format", map[string]string{"requesterId": "must be a valid UUID"})
+	}
+	targetID, err := uuid.Parse(req.Msg.GetTargetUserId())
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid target user id format", map[string]string{"targetUserId": "must be a valid UUID"})
+	}
+
+	resp, err := blockStatusResponse(ctx, h.service, requesterID, targetID)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(resp), nil
+}
+
 func (h *UserHandler) GetBlockedUsers(ctx context.Context, req *connect.Request[userv1.GetBlockedUsersRequest]) (*connect.Response[userv1.GetBlockedUsersResponse], error) {
 	id, err := uuid.Parse(req.Msg.UserId)
 	if err != nil {

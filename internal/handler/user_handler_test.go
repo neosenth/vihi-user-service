@@ -172,6 +172,39 @@ func TestUserHandler_FollowUser_MissingAuth(t *testing.T) {
 	assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
 }
 
+func TestUserHandler_GetBlockStatus_ReturnsDirectionalFlags(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	ctx := context.Background()
+	requesterID := uuid.New()
+	targetID := uuid.New()
+
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:        requesterID,
+		Username:  "requester",
+		Role:      models.RoleUser,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}))
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:        targetID,
+		Username:  "target",
+		Role:      models.RoleUser,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}))
+	require.NoError(t, h.service.BlockUser(ctx, requesterID, targetID))
+
+	resp, err := h.GetBlockStatus(ctx, connect.NewRequest(&userv1.GetBlockStatusRequest{
+		RequesterId:  requesterID.String(),
+		TargetUserId: targetID.String(),
+	}))
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.True(t, resp.Msg.Blocked)
+	assert.True(t, resp.Msg.RequesterBlockedTarget)
+	assert.False(t, resp.Msg.TargetBlockedRequester)
+}
+
 func TestUserHandler_UnfollowUser_UsesAuthContext(t *testing.T) {
 	h, userRepo := mustNewUserHandlerWithFakes(t)
 	actorID := uuid.New()

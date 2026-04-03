@@ -285,6 +285,29 @@ func TestUserService_BlockUser_Success(t *testing.T) {
 	assert.True(t, ok)
 }
 
+func TestUserService_IsBlocked_Directional(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+	blocker := &models.User{ID: uuid.New(), Username: "blocker", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	blocked := &models.User{ID: uuid.New(), Username: "blocked", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	fakeUser := svc.userRepo.(*FakeUserRepo)
+	require.NoError(t, fakeUser.Create(ctx, blocker))
+	require.NoError(t, fakeUser.Create(ctx, blocked))
+	require.NoError(t, svc.BlockUser(ctx, blocker.ID, blocked.ID))
+
+	blockedByRequester, err := svc.IsBlocked(ctx, blocker.ID, blocked.ID)
+	require.NoError(t, err)
+	assert.True(t, blockedByRequester)
+
+	blockedByTarget, err := svc.IsBlocked(ctx, blocked.ID, blocker.ID)
+	require.NoError(t, err)
+	assert.False(t, blockedByTarget)
+
+	blockedEither, err := svc.IsBlockedEither(ctx, blocker.ID, blocked.ID)
+	require.NoError(t, err)
+	assert.True(t, blockedEither)
+}
+
 func TestUserService_BlockUser_DeniedByWorkflowPolicy(t *testing.T) {
 	svc := mustNewUserService(t)
 	ctx := context.Background()
