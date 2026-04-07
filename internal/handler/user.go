@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"vihi-user-service/internal/config"
+	"vihi-user-service/internal/discoverysettings"
 	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/models"
 	"vihi-user-service/internal/presence"
@@ -25,20 +26,33 @@ import (
 // UserHandler implements the UserService gRPC service.
 // It coordinates between the incoming transport layer (ConnectRPC) and the internal business logic (service layer).
 type UserHandler struct {
-	service         *service.UserService
-	presenceService *presence.Service
-	gigClient       profileShareSummaryClient
-	config          *config.Config
+	service                  *service.UserService
+	presenceService          *presence.Service
+	discoverySettingsService feedDiscoverySettingsService
+	gigClient                profileShareSummaryClient
+	config                   *config.Config
 }
 
 // NewUserHandler creates a new instance of UserHandler with the provided service and configuration.
-func NewUserHandler(service *service.UserService, presenceService *presence.Service, gigClient profileShareSummaryClient, cfg *config.Config) *UserHandler {
+func NewUserHandler(
+	service *service.UserService,
+	presenceService *presence.Service,
+	discoverySettingsService feedDiscoverySettingsService,
+	gigClient profileShareSummaryClient,
+	cfg *config.Config,
+) *UserHandler {
 	return &UserHandler{
-		service:         service,
-		presenceService: presenceService,
-		gigClient:       gigClient,
-		config:          cfg,
+		service:                  service,
+		presenceService:          presenceService,
+		discoverySettingsService: discoverySettingsService,
+		gigClient:                gigClient,
+		config:                   cfg,
 	}
+}
+
+type feedDiscoverySettingsService interface {
+	GetFeedDiscoverySettings(context.Context, uuid.UUID) (discoverysettings.Settings, error)
+	UpdateFeedDiscoverySettings(context.Context, uuid.UUID, bool, int32) (discoverysettings.Settings, error)
 }
 
 // setMediaTokenCookie generates a fresh media CDN JWT and attaches it as a

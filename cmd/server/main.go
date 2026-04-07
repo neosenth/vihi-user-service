@@ -27,6 +27,7 @@ import (
 
 	"vihi-user-service/internal/client"
 	"vihi-user-service/internal/config"
+	"vihi-user-service/internal/discoverysettings"
 	"vihi-user-service/internal/handler"
 	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/presence"
@@ -129,6 +130,7 @@ func main() {
 	supportTicketRepo := repository.NewSupportTicketRepository(db)
 	supportUploadCache := repository.NewSupportUploadSessionCache(redisClient, cfg.Redis.KeyPrefix)
 	presenceRepo := presence.NewRepository(db)
+	discoverySettingsRepo := discoverysettings.NewRepository(db)
 	presenceHub := presence.NewHub()
 	presenceService := presence.NewService(presenceRepo, presenceHub, redisClient, cfg.Redis.KeyPrefix)
 	gigClient := client.NewGigClient(cfg.Gig.BaseURL, cfg.Gig.Timeout)
@@ -171,6 +173,7 @@ func main() {
 		log.Println("Successfully connected to NATS")
 	}
 	natsCancel()
+	discoverySettingsService := discoverysettings.NewService(discoverySettingsRepo, natsPublisher)
 
 	// Initialize S3 Client
 	s3Config, err := awsconfig.LoadDefaultConfig(context.TODO(),
@@ -227,7 +230,7 @@ func main() {
 
 	// Create Connect Handler
 	path, userH := userv1connect.NewUserServiceHandler(
-		handler.NewUserHandler(userService, presenceService, gigClient, cfg),
+		handler.NewUserHandler(userService, presenceService, discoverySettingsService, gigClient, cfg),
 		connect.WithInterceptors(interceptors...),
 	)
 

@@ -1,0 +1,2 @@
+DROP TRIGGER IF EXISTS update_user_discovery_settings_updated_at ON user_discovery_settings;
+DROP TABLE IF EXISTS user_discovery_settings;

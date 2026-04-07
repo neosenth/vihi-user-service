@@ -45,7 +45,7 @@ func buildProfileSharePreview(
 		FollowerCount: user.FollowerCount,
 		AvgRating:     summary.GetAvgRating(),
 		TotalRatings:  summary.GetTotalRatings(),
-		GigsDone:      summary.GetCompletedGigsAsWorker() + summary.GetCompletedGigsAsPoster(),
+		GigsDone:      summary.GetCompletedGigsAsPro() + summary.GetCompletedGigsAsClient(),
 	}, nil
 }
 

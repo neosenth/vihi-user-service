@@ -349,7 +349,7 @@ func mustNewUserHandlerWithFakes(t *testing.T) (*UserHandler, *service.FakeUserR
 	t.Helper()
 	cfg := service.DefaultTestConfig()
 	svc, userRepo := mustNewUserServiceForHandlerWithFakes(t, cfg)
-	return NewUserHandler(svc, nil, fakeProfileShareSummaryClient{}, cfg), userRepo
+	return NewUserHandler(svc, nil, nil, fakeProfileShareSummaryClient{}, cfg), userRepo
 }
 
 func mustNewInternalUserHandler(t *testing.T) *InternalUserServiceHandler {
@@ -392,7 +392,7 @@ func (fakeProfileShareSummaryClient) GetUserRatingSummary(_ context.Context, use
 		UserId:                userID.String(),
 		AvgRating:             4.8,
 		TotalRatings:          12,
-		CompletedGigsAsWorker: 6,
-		CompletedGigsAsPoster: 3,
+		CompletedGigsAsPro:    6,
+		CompletedGigsAsClient: 3,
 	}, nil
 }
