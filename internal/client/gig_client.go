@@ -57,3 +57,18 @@ func (c *GigClient) GetUserRatingSummary(ctx context.Context, userID uuid.UUID) 
 	}
 	return resp.Msg.Summary, nil
 }
+
+func (c *GigClient) GetUserGigSummary(ctx context.Context, userID uuid.UUID) (*gigv1.UserGigSummary, error) {
+	req := connect.NewRequest(&gigv1.GetUserGigSummaryRequest{
+		UserId: userID.String(),
+	})
+	req.Header().Set(serviceNameHeader, "user-service")
+	resp, err := c.publicClient.GetUserGigSummary(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("gig get user gig summary: %w", err)
+	}
+	if resp.Msg == nil || resp.Msg.Summary == nil {
+		return &gigv1.UserGigSummary{UserId: userID.String()}, nil
+	}
+	return resp.Msg.Summary, nil
+}

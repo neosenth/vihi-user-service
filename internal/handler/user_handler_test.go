@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -132,7 +133,7 @@ func TestUserHandler_GetProfileSharePreview_ByUserID(t *testing.T) {
 	assert.Equal(t, "https://cdn.example.com/avatar.jpg", resp.Msg.AvatarUrl)
 	assert.Equal(t, float32(4.8), resp.Msg.AvgRating)
 	assert.Equal(t, int32(12), resp.Msg.TotalRatings)
-	assert.Equal(t, int32(9), resp.Msg.GigsDone)
+	assert.Equal(t, int32(10), resp.Msg.GigsCount)
 }
 
 func TestUserHandler_SearchUsers_EmptyQuery(t *testing.T) {
@@ -286,7 +287,40 @@ func TestInternalUserServiceHandler_GetProfileSharePreview_ByUsername(t *testing
 	assert.Equal(t, "worker123", resp.Msg.Username)
 	assert.Equal(t, "worker123", resp.Msg.DisplayName)
 	assert.Equal(t, float32(4.8), resp.Msg.AvgRating)
-	assert.Equal(t, int32(9), resp.Msg.GigsDone)
+	assert.Equal(t, int32(10), resp.Msg.GigsCount)
+}
+
+func TestBuildProfileSharePreview_ToleratesSummaryLookupFailures(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	svc := h.service
+	ctx := context.Background()
+	userID := uuid.New()
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:        userID,
+		Username:  "preview-fallback",
+		FirstName: strPtr("Preview"),
+		LastName:  strPtr("Fallback"),
+		Role:      models.RoleUser,
+		Verified:  true,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}))
+
+	resp, err := buildProfileSharePreview(
+		ctx,
+		svc,
+		flakyProfileShareSummaryClient{
+			ratingErr: errors.New("rating unavailable"),
+			gigErr:    errors.New("gigs unavailable"),
+		},
+		&userv1.GetProfileSharePreviewRequest{UserId: userID.String()},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, userID.String(), resp.UserId)
+	assert.Equal(t, float32(0), resp.AvgRating)
+	assert.Equal(t, int32(0), resp.TotalRatings)
+	assert.Equal(t, int32(0), resp.GigsCount)
 }
 
 func TestInternalUserServiceHandler_SearchUsers_EmptyQuery(t *testing.T) {
@@ -447,6 +481,11 @@ func strPtr(s string) *string { return &s }
 
 type fakeProfileShareSummaryClient struct{}
 
+type flakyProfileShareSummaryClient struct {
+	ratingErr error
+	gigErr    error
+}
+
 func (fakeProfileShareSummaryClient) GetUserRatingSummary(_ context.Context, userID uuid.UUID) (*gigv1.UserRatingSummary, error) {
 	return &gigv1.UserRatingSummary{
 		UserId:                userID.String(),
@@ -455,4 +494,27 @@ func (fakeProfileShareSummaryClient) GetUserRatingSummary(_ context.Context, use
 		CompletedGigsAsPro:    6,
 		CompletedGigsAsClient: 3,
 	}, nil
+}
+
+func (fakeProfileShareSummaryClient) GetUserGigSummary(_ context.Context, userID uuid.UUID) (*gigv1.UserGigSummary, error) {
+	return &gigv1.UserGigSummary{
+		UserId:                  userID.String(),
+		PostedGigsCount:         4,
+		CompletedGigsAsProCount: 6,
+		GigsCount:               10,
+	}, nil
+}
+
+func (f flakyProfileShareSummaryClient) GetUserRatingSummary(_ context.Context, userID uuid.UUID) (*gigv1.UserRatingSummary, error) {
+	if f.ratingErr != nil {
+		return nil, f.ratingErr
+	}
+	return &gigv1.UserRatingSummary{UserId: userID.String()}, nil
+}
+
+func (f flakyProfileShareSummaryClient) GetUserGigSummary(_ context.Context, userID uuid.UUID) (*gigv1.UserGigSummary, error) {
+	if f.gigErr != nil {
+		return nil, f.gigErr
+	}
+	return &gigv1.UserGigSummary{UserId: userID.String()}, nil
 }

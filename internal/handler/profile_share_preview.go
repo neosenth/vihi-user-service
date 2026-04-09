@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"log"
 	"strings"
+	"sync"
 
 	gigv1 "git.xsenth.com/neosenth/vihi-gen-go/gig/v1"
 	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
@@ -15,6 +17,7 @@ import (
 
 type profileShareSummaryClient interface {
 	GetUserRatingSummary(ctx context.Context, userID uuid.UUID) (*gigv1.UserRatingSummary, error)
+	GetUserGigSummary(ctx context.Context, userID uuid.UUID) (*gigv1.UserGigSummary, error)
 }
 
 func buildProfileSharePreview(
@@ -28,11 +31,31 @@ func buildProfileSharePreview(
 		return nil, err
 	}
 
-	summary := &gigv1.UserRatingSummary{}
+	ratingSummary := &gigv1.UserRatingSummary{}
+	gigSummary := &gigv1.UserGigSummary{}
 	if gigClient != nil {
-		summary, err = gigClient.GetUserRatingSummary(ctx, user.ID)
-		if err != nil {
-			return nil, err
+		var wg sync.WaitGroup
+		var ratingErr error
+		var gigErr error
+
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			ratingSummary, ratingErr = gigClient.GetUserRatingSummary(ctx, user.ID)
+		}()
+		go func() {
+			defer wg.Done()
+			gigSummary, gigErr = gigClient.GetUserGigSummary(ctx, user.ID)
+		}()
+		wg.Wait()
+
+		if ratingErr != nil {
+			log.Printf("profile share preview: rating summary lookup failed for user %s: %v", user.ID, ratingErr)
+			ratingSummary = &gigv1.UserRatingSummary{}
+		}
+		if gigErr != nil {
+			log.Printf("profile share preview: gig summary lookup failed for user %s: %v", user.ID, gigErr)
+			gigSummary = &gigv1.UserGigSummary{UserId: user.ID.String()}
 		}
 	}
 
@@ -43,9 +66,9 @@ func buildProfileSharePreview(
 		Bio:           getStringValue(user.Bio),
 		AvatarUrl:     getStringValue(user.AvatarURL),
 		FollowerCount: user.FollowerCount,
-		AvgRating:     summary.GetAvgRating(),
-		TotalRatings:  summary.GetTotalRatings(),
-		GigsDone:      summary.GetCompletedGigsAsPro() + summary.GetCompletedGigsAsClient(),
+		AvgRating:     ratingSummary.GetAvgRating(),
+		TotalRatings:  ratingSummary.GetTotalRatings(),
+		GigsCount:     gigSummary.GetGigsCount(),
 	}, nil
 }
 
