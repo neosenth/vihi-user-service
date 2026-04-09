@@ -235,7 +235,7 @@ func main() {
 	)
 
 	// Create Internal User Service Handler (service-to-service only)
-	internalUserHandler := handler.NewInternalUserServiceHandler(userService, presenceService, gigClient, cfg)
+	internalUserHandler := handler.NewInternalUserServiceHandler(userService, presenceService, discoverySettingsService, gigClient, cfg)
 	internalPath, internalH := userv1connect.NewInternalUserServiceHandler(
 		internalUserHandler,
 		connect.WithInterceptors(interceptors...),

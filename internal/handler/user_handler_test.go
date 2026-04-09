@@ -15,6 +15,7 @@ import (
 	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
 
 	"vihi-user-service/internal/config"
+	"vihi-user-service/internal/discoverysettings"
 	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/models"
 	"vihi-user-service/internal/service"
@@ -339,6 +340,58 @@ func TestInternalUserServiceHandler_GetFollowers_ReturnsFollowers(t *testing.T) 
 	assert.Equal(t, followerID.String(), resp.Msg.Followers[0].Id)
 }
 
+func TestInternalUserServiceHandler_GetFeedDiscoverySettings_InvalidUUID(t *testing.T) {
+	ih := mustNewInternalUserHandler(t)
+	ctx := context.Background()
+
+	resp, err := ih.GetFeedDiscoverySettings(ctx, connect.NewRequest(&userv1.InternalGetFeedDiscoverySettingsRequest{
+		UserId: "bad",
+	}))
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+func TestInternalUserServiceHandler_GetFeedDiscoverySettings_ReturnsDefaultsWhenMissing(t *testing.T) {
+	ih, _ := mustNewInternalUserHandlerWithDiscoveryService(t, &fakeFeedDiscoverySettingsService{
+		settings: discoverysettings.Settings{
+			ShowOnlyNearbyGigs: false,
+			GigRadiusKM:        50,
+		},
+	})
+	ctx := context.Background()
+	userID := uuid.New()
+
+	resp, err := ih.GetFeedDiscoverySettings(ctx, connect.NewRequest(&userv1.InternalGetFeedDiscoverySettingsRequest{
+		UserId: userID.String(),
+	}))
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.NotNil(t, resp.Msg.Settings)
+	assert.False(t, resp.Msg.Settings.ShowOnlyNearbyGigs)
+	assert.Equal(t, int32(50), resp.Msg.Settings.GigRadiusKm)
+}
+
+func TestInternalUserServiceHandler_GetFeedDiscoverySettings_ReturnsPersistedSettings(t *testing.T) {
+	ih, _ := mustNewInternalUserHandlerWithDiscoveryService(t, &fakeFeedDiscoverySettingsService{
+		settings: discoverysettings.Settings{
+			ShowOnlyNearbyGigs: true,
+			GigRadiusKM:        125,
+		},
+	})
+	ctx := context.Background()
+	userID := uuid.New()
+
+	resp, err := ih.GetFeedDiscoverySettings(ctx, connect.NewRequest(&userv1.InternalGetFeedDiscoverySettingsRequest{
+		UserId: userID.String(),
+	}))
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.NotNil(t, resp.Msg.Settings)
+	assert.True(t, resp.Msg.Settings.ShowOnlyNearbyGigs)
+	assert.Equal(t, int32(125), resp.Msg.Settings.GigRadiusKm)
+}
+
 func mustNewUserHandler(t *testing.T) *UserHandler {
 	h, _ := mustNewUserHandlerWithFakes(t)
 	return h
@@ -358,10 +411,17 @@ func mustNewInternalUserHandler(t *testing.T) *InternalUserServiceHandler {
 }
 
 func mustNewInternalUserHandlerWithFakes(t *testing.T) (*InternalUserServiceHandler, *service.FakeUserRepo) {
+	return mustNewInternalUserHandlerWithDiscoveryService(t, &fakeFeedDiscoverySettingsService{})
+}
+
+func mustNewInternalUserHandlerWithDiscoveryService(
+	t *testing.T,
+	discoveryService feedDiscoverySettingsService,
+) (*InternalUserServiceHandler, *service.FakeUserRepo) {
 	t.Helper()
 	cfg := service.DefaultTestConfig()
 	svc, userRepo := mustNewUserServiceForHandlerWithFakes(t, cfg)
-	return NewInternalUserServiceHandler(svc, nil, fakeProfileShareSummaryClient{}, cfg), userRepo
+	return NewInternalUserServiceHandler(svc, nil, discoveryService, fakeProfileShareSummaryClient{}, cfg), userRepo
 }
 
 func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*service.UserService, *service.FakeUserRepo) {

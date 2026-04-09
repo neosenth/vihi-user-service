@@ -19,19 +19,27 @@ import (
 
 // InternalUserServiceHandler implements the InternalUserService RPC handlers.
 type InternalUserServiceHandler struct {
-	service         *service.UserService
-	presenceService *presence.Service
-	gigClient       profileShareSummaryClient
-	config          *config.Config
+	service                  *service.UserService
+	presenceService          *presence.Service
+	discoverySettingsService feedDiscoverySettingsService
+	gigClient                profileShareSummaryClient
+	config                   *config.Config
 }
 
 // NewInternalUserServiceHandler creates a new internal user service handler.
-func NewInternalUserServiceHandler(svc *service.UserService, presenceService *presence.Service, gigClient profileShareSummaryClient, cfg *config.Config) *InternalUserServiceHandler {
+func NewInternalUserServiceHandler(
+	svc *service.UserService,
+	presenceService *presence.Service,
+	discoverySettingsService feedDiscoverySettingsService,
+	gigClient profileShareSummaryClient,
+	cfg *config.Config,
+) *InternalUserServiceHandler {
 	return &InternalUserServiceHandler{
-		service:         svc,
-		presenceService: presenceService,
-		gigClient:       gigClient,
-		config:          cfg,
+		service:                  svc,
+		presenceService:          presenceService,
+		discoverySettingsService: discoverySettingsService,
+		gigClient:                gigClient,
+		config:                   cfg,
 	}
 }
 
@@ -269,6 +277,28 @@ func (h *InternalUserServiceHandler) GetFollowing(
 			HasNext:     page < totalPages,
 			HasPrevious: page > 1,
 		},
+	}), nil
+}
+
+// GetFeedDiscoverySettings returns nearby-gig feed settings for a target user (service-to-service only).
+func (h *InternalUserServiceHandler) GetFeedDiscoverySettings(
+	ctx context.Context,
+	req *connect.Request[userv1.InternalGetFeedDiscoverySettingsRequest],
+) (*connect.Response[userv1.GetFeedDiscoverySettingsResponse], error) {
+	discoverySettingsService, err := discoverySettingsServiceOrError(ctx, h.discoverySettingsService)
+	if err != nil {
+		return nil, err
+	}
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	settings, err := discoverySettingsService.GetFeedDiscoverySettings(ctx, userID)
+	if err != nil {
+		return nil, errutil.NewInternalError(ctx, err.Error())
+	}
+	return connect.NewResponse(&userv1.GetFeedDiscoverySettingsResponse{
+		Settings: feedDiscoverySettingsToProto(settings),
 	}), nil
 }
 
