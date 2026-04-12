@@ -893,8 +893,8 @@ func (h *UserHandler) RevokeSession(ctx context.Context, req *connect.Request[us
 
 // Helpers
 
-// toProtoUserSelf converts an internal User model to its Protobuf representation for the user's own data.
-// Email/phone are only exposed after verification. Includes verified status for the user's own data.
+// toProtoUserSelf converts an internal User model to its public protobuf representation for self/user-facing APIs.
+// Email/phone are only exposed after verification; the internal verified flag itself is never exposed publicly.
 func toProtoUserSelf(u *models.User) *userv1.User {
 	if u == nil {
 		return nil
@@ -907,13 +907,13 @@ func toProtoUserSelf(u *models.User) *userv1.User {
 		phone = getStringValue(u.Phone)
 	}
 
-	return buildProtoUser(u, email, phone, true)
+	return buildProtoUser(u, email, phone)
 }
 
-// toProtoUserAdmin converts an internal User model to its Protobuf representation for admin APIs.
+// toProtoInternalUser converts an internal User model to its internal/admin protobuf representation.
 // Always shows email/phone regardless of verification status (admins need full visibility).
-// ONLY use this function in admin-only APIs (UpdateUserRole, BanUser, UnbanUser, GetUsersByRole).
-func toProtoUserAdmin(u *models.User) *userv1.User {
+// ONLY use this function in admin or internal-only APIs.
+func toProtoInternalUser(u *models.User) *userv1.InternalUser {
 	if u == nil {
 		return nil
 	}
@@ -922,11 +922,11 @@ func toProtoUserAdmin(u *models.User) *userv1.User {
 	email := getStringValue(u.Email)
 	phone := getStringValue(u.Phone)
 
-	return buildProtoUser(u, email, phone, true)
+	return buildProtoInternalUser(u, email, phone)
 }
 
 // buildProtoUser is the shared builder for User proto conversion.
-func buildProtoUser(u *models.User, email, phone string, includeVerified bool) *userv1.User {
+func buildProtoUser(u *models.User, email, phone string) *userv1.User {
 	// Determine auth provider
 	var authProvider userv1.AuthProvider
 	switch u.AuthProvider {
@@ -995,12 +995,6 @@ func buildProtoUser(u *models.User, email, phone string, includeVerified bool) *
 		deletionScheduledAt = u.DeletionScheduledAt.Unix()
 	}
 
-	// Verified field (only set for admin APIs)
-	var verified bool
-	if includeVerified {
-		verified = u.Verified
-	}
-
 	p := &userv1.User{
 		Id:                   u.ID.String(),
 		Username:             u.Username,
@@ -1028,9 +1022,106 @@ func buildProtoUser(u *models.User, email, phone string, includeVerified bool) *
 		FollowingCount:       u.FollowingCount,
 		CreatedAt:            u.CreatedAt.Unix(),
 		UpdatedAt:            u.UpdatedAt.Unix(),
-		Verified:             verified,
 	}
 	return p
+}
+
+func buildProtoInternalUser(
+	u *models.User,
+	email, phone string,
+) *userv1.InternalUser {
+	// Determine auth provider
+	var authProvider userv1.AuthProvider
+	switch u.AuthProvider {
+	case "local":
+		authProvider = userv1.AuthProvider_AUTH_PROVIDER_LOCAL
+	case "phone":
+		authProvider = userv1.AuthProvider_AUTH_PROVIDER_PHONE
+	case "google":
+		authProvider = userv1.AuthProvider_AUTH_PROVIDER_GOOGLE
+	default:
+		authProvider = userv1.AuthProvider_AUTH_PROVIDER_UNSPECIFIED
+	}
+
+	// Determine gender
+	var gender userv1.Gender
+	if u.Gender != nil {
+		switch *u.Gender {
+		case "male":
+			gender = userv1.Gender_GENDER_MALE
+		case "female":
+			gender = userv1.Gender_GENDER_FEMALE
+		case "other":
+			gender = userv1.Gender_GENDER_OTHER
+		case "prefer_not_to_say":
+			gender = userv1.Gender_GENDER_PREFER_NOT_TO_SAY
+		default:
+			gender = userv1.Gender_GENDER_UNSPECIFIED
+		}
+	}
+
+	var dateOfBirth string
+	if u.DateOfBirth != nil {
+		dateOfBirth = u.DateOfBirth.Format("2006-01-02")
+	}
+
+	canChange := canChangeUsername(u)
+	var nextChangeAt int64
+	if u.LastUsernameChange != nil {
+		nextChangeAt = u.LastUsernameChange.Add(30 * 24 * time.Hour).Unix()
+	}
+
+	var role userv1.UserRole
+	switch u.Role {
+	case models.RoleUser:
+		role = userv1.UserRole_USER_ROLE_USER
+	case models.RoleAdmin:
+		role = userv1.UserRole_USER_ROLE_ADMIN
+	case models.RoleSuperAdmin:
+		role = userv1.UserRole_USER_ROLE_SUPER_ADMIN
+	default:
+		role = userv1.UserRole_USER_ROLE_USER
+	}
+
+	var bannedUntil int64
+	if u.BannedUntil != nil {
+		bannedUntil = u.BannedUntil.Unix()
+	}
+
+	var deletionScheduledAt int64
+	if u.DeletionScheduledAt != nil {
+		deletionScheduledAt = u.DeletionScheduledAt.Unix()
+	}
+
+	return &userv1.InternalUser{
+		Id:                   u.ID.String(),
+		Username:             u.Username,
+		Email:                email,
+		Phone:                phone,
+		AvatarUrl:            getStringValue(u.AvatarURL),
+		Bio:                  getStringValue(u.Bio),
+		FirstName:            getStringValue(u.FirstName),
+		LastName:             getStringValue(u.LastName),
+		Gender:               gender,
+		DateOfBirth:          dateOfBirth,
+		Country:              getStringValue(u.Country),
+		AuthProvider:         authProvider,
+		CanChangeUsername:    canChange,
+		NextUsernameChangeAt: nextChangeAt,
+		HasPassword:          u.PasswordHash != nil && *u.PasswordHash != "",
+		Role:                 role,
+		IsBanned:             u.IsBannedNow(),
+		BannedUntil:          bannedUntil,
+		BanReason:            getStringValue(u.BanReason),
+		HasGoogleLinked:      u.HasGoogleLinked(),
+		DeletionPending:      u.DeletionPending,
+		DeletionScheduledAt:  deletionScheduledAt,
+		FollowerCount:        u.FollowerCount,
+		FollowingCount:       u.FollowingCount,
+		CreatedAt:            u.CreatedAt.Unix(),
+		UpdatedAt:            u.UpdatedAt.Unix(),
+		Verified:             u.Verified,
+	}
 }
 
 // toUserSummary converts an internal User model to UserSummary (minimal fields for feed/profile creator display).
@@ -1047,7 +1138,6 @@ func toUserSummary(u *models.User) *userv1.UserSummary {
 		Username:    u.Username,
 		DisplayName: displayName,
 		AvatarUrl:   getStringValue(u.AvatarURL),
-		IsVerified:  u.Verified,
 	}
 }
 
@@ -1619,7 +1709,7 @@ func (h *UserHandler) UpdateUserRole(ctx context.Context, req *connect.Request[u
 
 	return connect.NewResponse(&userv1.UpdateUserRoleResponse{
 		Success: true,
-		User:    toProtoUserAdmin(user),
+		User:    toProtoInternalUser(user),
 	}), nil
 }
 
@@ -1649,7 +1739,7 @@ func (h *UserHandler) BanUser(ctx context.Context, req *connect.Request[userv1.B
 
 	return connect.NewResponse(&userv1.BanUserResponse{
 		Success: true,
-		User:    toProtoUserAdmin(user),
+		User:    toProtoInternalUser(user),
 	}), nil
 }
 
@@ -1666,7 +1756,7 @@ func (h *UserHandler) UnbanUser(ctx context.Context, req *connect.Request[userv1
 
 	return connect.NewResponse(&userv1.UnbanUserResponse{
 		Success: true,
-		User:    toProtoUserAdmin(user),
+		User:    toProtoInternalUser(user),
 	}), nil
 }
 
@@ -1703,9 +1793,9 @@ func (h *UserHandler) GetUsersByRole(ctx context.Context, req *connect.Request[u
 		return nil, err
 	}
 
-	protoUsers := make([]*userv1.User, len(users))
+	protoUsers := make([]*userv1.InternalUser, len(users))
 	for i, u := range users {
-		protoUsers[i] = toProtoUserAdmin(u)
+		protoUsers[i] = toProtoInternalUser(u)
 	}
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))

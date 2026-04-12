@@ -85,7 +85,7 @@ func (h *InternalUserServiceHandler) GetUser(
 	}
 
 	return connect.NewResponse(&userv1.InternalGetUserResponse{
-		User: toProtoUserAdmin(user),
+		User: toProtoInternalUser(user),
 	}), nil
 }
 
@@ -98,7 +98,7 @@ func (h *InternalUserServiceHandler) GetUsersBatch(
 	if len(req.Msg.Ids) == 0 {
 		return connect.NewResponse(&userv1.InternalGetUsersBatchResponse{Users: nil}), nil
 	}
-	users := make([]*userv1.User, 0, len(req.Msg.Ids))
+	users := make([]*userv1.InternalUser, 0, len(req.Msg.Ids))
 	for _, idStr := range req.Msg.Ids {
 		if idStr == "" {
 			continue
@@ -111,7 +111,7 @@ func (h *InternalUserServiceHandler) GetUsersBatch(
 		if err != nil {
 			continue
 		}
-		users = append(users, toProtoUserAdmin(user))
+		users = append(users, toProtoInternalUser(user))
 	}
 	return connect.NewResponse(&userv1.InternalGetUsersBatchResponse{Users: users}), nil
 }
