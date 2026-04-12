@@ -369,18 +369,19 @@ func Load() *Config {
 
 	// Initialize Internal Endpoints (service-to-service only, NOT accessible via gateway)
 	cfg.Service.InternalEndpoints = map[string]bool{
-		"/user.v1.InternalUserService/ValidateToken":            true, // Gateway JWT validation
-		"/user.v1.InternalUserService/GetUser":                  true, // Service-to-service user lookup
-		"/user.v1.InternalUserService/GetUsersBatch":            true, // Batch user lookup
-		"/user.v1.InternalUserService/GetUserByUsername":        true, // Lookup by username
-		"/user.v1.InternalUserService/GetProfileSharePreview":   true, // Share-link profile preview lookup
-		"/user.v1.InternalUserService/SearchUsers":              true, // Search users
-		"/user.v1.InternalUserService/GetFollowers":             true, // Followers list (e.g. notification fan-out)
-		"/user.v1.InternalUserService/GetFollowing":             true, // Following list (e.g. feed service for following feed)
-		"/user.v1.InternalUserService/GetFeedDiscoverySettings": true, // Nearby gig feed policy lookup
-		"/user.v1.InternalUserService/GetPresenceEntries":       true, // Raw presence lookup for backend workflows
-		"/user.v1.InternalUserService/GetBlockStatus":           true, // Canonical block-policy lookup
-		"/user.v1.InternalUserService/BatchGetBlockStatuses":    true, // Batch block-policy lookup
+		"/user.v1.InternalUserService/ValidateToken":               true, // Gateway JWT validation
+		"/user.v1.InternalUserService/GetUser":                     true, // Service-to-service user lookup
+		"/user.v1.InternalUserService/GetUsersBatch":               true, // Batch user lookup
+		"/user.v1.InternalUserService/GetUserByUsername":           true, // Lookup by username
+		"/user.v1.InternalUserService/GetProfileSharePreview":      true, // Share-link profile preview lookup
+		"/user.v1.InternalUserService/SearchUsers":                 true, // Search users
+		"/user.v1.InternalUserService/GetFollowers":                true, // Followers list (e.g. notification fan-out)
+		"/user.v1.InternalUserService/GetFollowing":                true, // Following list (e.g. feed service for following feed)
+		"/user.v1.InternalUserService/BatchGetFollowRelationships": true, // Bidirectional follow-state lookup for backend surfaces
+		"/user.v1.InternalUserService/GetFeedDiscoverySettings":    true, // Nearby gig feed policy lookup
+		"/user.v1.InternalUserService/GetPresenceEntries":          true, // Raw presence lookup for backend workflows
+		"/user.v1.InternalUserService/GetBlockStatus":              true, // Canonical block-policy lookup
+		"/user.v1.InternalUserService/BatchGetBlockStatuses":       true, // Batch block-policy lookup
 	}
 
 	if err := cfg.Validate(); err != nil {

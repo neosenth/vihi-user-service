@@ -374,6 +374,54 @@ func TestInternalUserServiceHandler_GetFollowers_ReturnsFollowers(t *testing.T) 
 	assert.Equal(t, followerID.String(), resp.Msg.Followers[0].Id)
 }
 
+func TestInternalUserServiceHandler_BatchGetFollowRelationships_ReturnsBidirectionalState(t *testing.T) {
+	ih, userRepo := mustNewInternalUserHandlerWithFakes(t)
+	ctx := context.Background()
+
+	viewerID := uuid.New()
+	followingOnlyID := uuid.New()
+	followerOnlyID := uuid.New()
+	mutualID := uuid.New()
+
+	for _, user := range []*models.User{
+		{ID: viewerID, Username: "viewer", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()},
+		{ID: followingOnlyID, Username: "following-only", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()},
+		{ID: followerOnlyID, Username: "follower-only", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()},
+		{ID: mutualID, Username: "mutual", Role: models.RoleUser, CreatedAt: time.Now(), UpdatedAt: time.Now()},
+	} {
+		require.NoError(t, userRepo.Create(ctx, user))
+	}
+
+	require.NoError(t, ih.service.FollowUser(ctx, viewerID, followingOnlyID))
+	require.NoError(t, ih.service.FollowUser(ctx, followerOnlyID, viewerID))
+	require.NoError(t, ih.service.FollowUser(ctx, viewerID, mutualID))
+	require.NoError(t, ih.service.FollowUser(ctx, mutualID, viewerID))
+
+	resp, err := ih.BatchGetFollowRelationships(ctx, connect.NewRequest(&userv1.BatchGetFollowRelationshipsRequest{
+		ViewerId: viewerID.String(),
+		TargetUserIds: []string{
+			followingOnlyID.String(),
+			followerOnlyID.String(),
+			mutualID.String(),
+		},
+	}))
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Len(t, resp.Msg.Relationships, 3)
+
+	byID := make(map[string]*userv1.FollowRelationship, len(resp.Msg.Relationships))
+	for _, rel := range resp.Msg.Relationships {
+		byID[rel.GetUserId()] = rel
+	}
+
+	assert.True(t, byID[followingOnlyID.String()].GetIsFollowing())
+	assert.False(t, byID[followingOnlyID.String()].GetFollowsViewer())
+	assert.False(t, byID[followerOnlyID.String()].GetIsFollowing())
+	assert.True(t, byID[followerOnlyID.String()].GetFollowsViewer())
+	assert.True(t, byID[mutualID.String()].GetIsFollowing())
+	assert.True(t, byID[mutualID.String()].GetFollowsViewer())
+}
+
 func TestInternalUserServiceHandler_GetFeedDiscoverySettings_InvalidUUID(t *testing.T) {
 	ih := mustNewInternalUserHandler(t)
 	ctx := context.Background()

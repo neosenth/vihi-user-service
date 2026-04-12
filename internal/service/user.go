@@ -800,6 +800,13 @@ func (s *UserService) IsFollowingBatch(ctx context.Context, followerID uuid.UUID
 	return s.followRepo.IsFollowingBatch(ctx, followerID, followingIDs)
 }
 
+func (s *UserService) GetFollowRelationshipBatch(ctx context.Context, viewerID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]models.FollowRelationship, error) {
+	if viewerID == uuid.Nil || len(targetIDs) == 0 {
+		return map[uuid.UUID]models.FollowRelationship{}, nil
+	}
+	return s.followRepo.GetRelationshipBatch(ctx, viewerID, targetIDs)
+}
+
 func (s *UserService) followIsFollowing(ctx context.Context, followerID, followingID uuid.UUID) *bool {
 	exists, err := s.followRepo.IsFollowing(ctx, followerID, followingID)
 	if err != nil {

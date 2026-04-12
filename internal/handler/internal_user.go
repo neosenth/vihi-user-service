@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"math"
+	"strings"
 
 	"connectrpc.com/connect"
 
@@ -277,6 +278,60 @@ func (h *InternalUserServiceHandler) GetFollowing(
 			HasNext:     page < totalPages,
 			HasPrevious: page > 1,
 		},
+	}), nil
+}
+
+func (h *InternalUserServiceHandler) BatchGetFollowRelationships(
+	ctx context.Context,
+	req *connect.Request[userv1.BatchGetFollowRelationshipsRequest],
+) (*connect.Response[userv1.BatchGetFollowRelationshipsResponse], error) {
+	viewerID, err := uuid.Parse(strings.TrimSpace(req.Msg.GetViewerId()))
+	if err != nil || viewerID == uuid.Nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid viewer id format", map[string]string{"viewerId": "must be a valid UUID"})
+	}
+	if len(req.Msg.GetTargetUserIds()) == 0 {
+		return connect.NewResponse(&userv1.BatchGetFollowRelationshipsResponse{Relationships: nil}), nil
+	}
+
+	const maxIDs = 200
+	targets := req.Msg.GetTargetUserIds()
+	if len(targets) > maxIDs {
+		targets = targets[:maxIDs]
+	}
+
+	parsedIDs := make([]uuid.UUID, 0, len(targets))
+	seen := make(map[uuid.UUID]struct{}, len(targets))
+	for _, rawID := range targets {
+		id, parseErr := uuid.Parse(strings.TrimSpace(rawID))
+		if parseErr != nil || id == uuid.Nil {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		parsedIDs = append(parsedIDs, id)
+	}
+	if len(parsedIDs) == 0 {
+		return connect.NewResponse(&userv1.BatchGetFollowRelationshipsResponse{Relationships: nil}), nil
+	}
+
+	relationships, err := h.service.GetFollowRelationshipBatch(ctx, viewerID, parsedIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]*userv1.FollowRelationship, 0, len(parsedIDs))
+	for _, userID := range parsedIDs {
+		rel := relationships[userID]
+		out = append(out, &userv1.FollowRelationship{
+			UserId:        userID.String(),
+			IsFollowing:   rel.IsFollowing || userID == viewerID,
+			FollowsViewer: rel.FollowsViewer || userID == viewerID,
+		})
+	}
+	return connect.NewResponse(&userv1.BatchGetFollowRelationshipsResponse{
+		Relationships: out,
 	}), nil
 }
 

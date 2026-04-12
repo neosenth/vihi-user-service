@@ -19,6 +19,7 @@ type FollowRepository interface {
 	GetFollowing(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.User, error)
 	IsFollowing(ctx context.Context, followerID, followingID uuid.UUID) (bool, error)
 	IsFollowingBatch(ctx context.Context, followerID uuid.UUID, followingIDs []uuid.UUID) (map[uuid.UUID]bool, error)
+	GetRelationshipBatch(ctx context.Context, viewerID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]models.FollowRelationship, error)
 	CountFollowers(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountFollowing(ctx context.Context, userID uuid.UUID) (int64, error)
 }
@@ -179,6 +180,49 @@ func (r *followRepository) IsFollowingBatch(ctx context.Context, followerID uuid
 			return nil, err
 		}
 		result[id] = true
+	}
+	return result, rows.Err()
+}
+
+func (r *followRepository) GetRelationshipBatch(ctx context.Context, viewerID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]models.FollowRelationship, error) {
+	result := make(map[uuid.UUID]models.FollowRelationship, len(targetIDs))
+	for _, id := range targetIDs {
+		if id == uuid.Nil {
+			continue
+		}
+		result[id] = models.FollowRelationship{UserID: id}
+	}
+	if len(result) == 0 {
+		return result, nil
+	}
+	query := `
+		SELECT
+			candidate.user_id,
+			EXISTS (
+				SELECT 1
+				FROM follows viewer_to_target
+				WHERE viewer_to_target.follower_id = $1
+				  AND viewer_to_target.following_id = candidate.user_id
+			) AS is_following,
+			EXISTS (
+				SELECT 1
+				FROM follows target_to_viewer
+				WHERE target_to_viewer.follower_id = candidate.user_id
+				  AND target_to_viewer.following_id = $1
+			) AS follows_viewer
+		FROM unnest($2::uuid[]) AS candidate(user_id)
+	`
+	rows, err := r.db.QueryContext(ctx, query, viewerID, pq.Array(targetIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rel models.FollowRelationship
+		if err := rows.Scan(&rel.UserID, &rel.IsFollowing, &rel.FollowsViewer); err != nil {
+			return nil, err
+		}
+		result[rel.UserID] = rel
 	}
 	return result, rows.Err()
 }

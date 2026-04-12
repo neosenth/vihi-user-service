@@ -751,6 +751,33 @@ func (f *FakeFollowRepo) IsFollowingBatch(ctx context.Context, followerID uuid.U
 	return result, nil
 }
 
+func (f *FakeFollowRepo) GetRelationshipBatch(ctx context.Context, viewerID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]models.FollowRelationship, error) {
+	result := make(map[uuid.UUID]models.FollowRelationship, len(targetIDs))
+	for _, id := range targetIDs {
+		if id == uuid.Nil {
+			continue
+		}
+		result[id] = models.FollowRelationship{UserID: id}
+	}
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	for _, x := range f.follows {
+		if x.FollowerID == viewerID {
+			if rel, ok := result[x.FollowingID]; ok {
+				rel.IsFollowing = true
+				result[x.FollowingID] = rel
+			}
+		}
+		if x.FollowingID == viewerID {
+			if rel, ok := result[x.FollowerID]; ok {
+				rel.FollowsViewer = true
+				result[x.FollowerID] = rel
+			}
+		}
+	}
+	return result, nil
+}
+
 func (f *FakeFollowRepo) CountFollowers(ctx context.Context, userID uuid.UUID) (int64, error) {
 	var n int64
 	f.mu.RLock()

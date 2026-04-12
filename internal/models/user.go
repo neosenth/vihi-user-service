@@ -107,6 +107,12 @@ type Follow struct {
 	CreatedAt   time.Time `db:"created_at"`
 }
 
+type FollowRelationship struct {
+	UserID        uuid.UUID
+	IsFollowing   bool
+	FollowsViewer bool
+}
+
 // UserBlock represents a user blocking another user
 type UserBlock struct {
 	ID        uuid.UUID `db:"id"`
