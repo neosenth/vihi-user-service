@@ -14,6 +14,7 @@ import (
 
 	"connectrpc.com/connect"
 	"vihi-user-service/internal/config"
+	localeutil "vihi-user-service/internal/locale"
 	"vihi-user-service/internal/models"
 	"vihi-user-service/internal/repository"
 	"vihi-user-service/pkg/auth"
@@ -3006,7 +3007,7 @@ func (s *UserService) CreateSupportTicket(
 		Status:      models.SupportTicketStatusOpen,
 		AppVersion:  nullableTrimmedString(appVersion),
 		Platform:    nullableTrimmedString(platform),
-		Locale:      nullableTrimmedString(locale),
+		Locale:      nullableTrimmedString(localeutil.Normalize(locale, "")),
 		EntryPoint:  nullableTrimmedString(entryPoint),
 		CreatedAt:   now,
 		UpdatedAt:   now,
