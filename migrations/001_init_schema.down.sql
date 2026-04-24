@@ -9,6 +9,7 @@ DROP TRIGGER IF EXISTS trigger_update_follower_counts ON follows;
 DROP TRIGGER IF EXISTS update_support_tickets_updated_at ON support_tickets;
 DROP TRIGGER IF EXISTS update_user_presence_state_updated_at ON user_presence_state;
 DROP TRIGGER IF EXISTS update_user_presence_settings_updated_at ON user_presence_settings;
+DROP TRIGGER IF EXISTS update_user_discovery_settings_updated_at ON user_discovery_settings;
 DROP TRIGGER IF EXISTS update_sessions_updated_at ON sessions;
 DROP TRIGGER IF EXISTS update_users_updated_at ON users;
 
@@ -27,6 +28,7 @@ DROP INDEX IF EXISTS idx_users_search_role;
 DROP INDEX IF EXISTS idx_users_search_auth_provider;
 DROP INDEX IF EXISTS idx_users_username_lower;
 DROP INDEX IF EXISTS idx_users_follower_count;
+DROP INDEX IF EXISTS idx_users_banned_by;
 DROP INDEX IF EXISTS idx_users_verified;
 DROP INDEX IF EXISTS idx_users_deletion_pending;
 DROP INDEX IF EXISTS idx_users_is_banned;
@@ -65,6 +67,7 @@ DROP INDEX IF EXISTS idx_user_presence_state_last_active_at;
 -- Drop tables (in reverse dependency order)
 DROP TABLE IF EXISTS support_ticket_attachments;
 DROP TABLE IF EXISTS support_tickets;
+DROP TABLE IF EXISTS user_discovery_settings;
 DROP TABLE IF EXISTS user_presence_state;
 DROP TABLE IF EXISTS user_presence_settings;
 DROP TABLE IF EXISTS phone_login_otps;
@@ -75,5 +78,3 @@ DROP TABLE IF EXISTS sessions;
 DROP TABLE IF EXISTS users;
 
 -- Note: Extensions are not dropped (may be used by other tables)
--- DROP EXTENSION IF EXISTS pg_trgm;
--- DROP EXTENSION IF EXISTS "uuid-ossp";

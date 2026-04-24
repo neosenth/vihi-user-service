@@ -1,16 +1,7 @@
 -- ============================================================================
 -- User Service: Initial Schema Migration
 -- ============================================================================
--- This migration includes all schema changes merged from:
--- - 001_initial_schema
--- - 002_add_last_sent_at
--- - 003_add_profile_fields
--- - 004_enhance_otps_table
--- - 005_remove_verified_columns
--- - 006_add_user_role
--- - 007_add_blocks_and_bans
--- - 002_user_search_improvements
--- - 003_user_metadata_and_triggers
+-- Reset-ready schema for vihi-user-service after migration history squash.
 -- ============================================================================
 
 -- Enable required extensions (conditional based on permission)
@@ -22,13 +13,13 @@ BEGIN
         CREATE EXTENSION IF NOT EXISTS pg_trgm;
     ELSE
         IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'uuid-ossp') THEN
-             RAISE NOTICE 'Extension "uuid-ossp" not found and user % does not have permissions to create it.', current_user;
+             RAISE EXCEPTION 'Extension "uuid-ossp" is required before running user init schema as user %.', current_user;
         END IF;
         IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto') THEN
-             RAISE NOTICE 'Extension "pgcrypto" not found and user % does not have permissions to create it.', current_user;
+             RAISE EXCEPTION 'Extension "pgcrypto" is required before running user init schema as user %.', current_user;
         END IF;
         IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
-            RAISE NOTICE 'Extension "pg_trgm" not found and user % does not have permissions to create it.', current_user;
+            RAISE EXCEPTION 'Extension "pg_trgm" is required before running user init schema as user %.', current_user;
         END IF;
     END IF;
 END $$;
@@ -96,6 +87,7 @@ CREATE INDEX idx_users_is_banned ON users(is_banned) WHERE is_banned = TRUE;
 CREATE INDEX idx_users_deletion_pending ON users(deletion_pending) WHERE deletion_pending = TRUE;
 CREATE INDEX idx_users_verified ON users(verified) WHERE verified = TRUE;
 CREATE INDEX idx_users_follower_count ON users(follower_count DESC);
+CREATE INDEX IF NOT EXISTS idx_users_banned_by ON users(banned_by) WHERE banned_by IS NOT NULL;
 
 -- ============================================================================
 -- Full-Text Search Indexes for Users
@@ -267,6 +259,13 @@ CREATE TABLE IF NOT EXISTS user_presence_state (
 CREATE INDEX IF NOT EXISTS idx_user_presence_state_last_active_at
     ON user_presence_state (last_active_at DESC);
 
+CREATE TABLE IF NOT EXISTS user_discovery_settings (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    show_only_nearby_gigs BOOLEAN NOT NULL DEFAULT FALSE,
+    gig_radius_km INTEGER NOT NULL DEFAULT 50,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- ============================================================================
 -- SUPPORT TICKETS
 -- ============================================================================
@@ -333,6 +332,10 @@ CREATE TRIGGER update_user_presence_settings_updated_at
 
 CREATE TRIGGER update_user_presence_state_updated_at
     BEFORE UPDATE ON user_presence_state
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TRIGGER update_user_discovery_settings_updated_at
+    BEFORE UPDATE ON user_discovery_settings
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 CREATE TRIGGER update_support_tickets_updated_at
