@@ -55,7 +55,7 @@ type MockPublisher struct{}
 func (m *MockPublisher) PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error {
 	return nil
 }
-func (m *MockPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
+func (m *MockPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName, androidSmsRetrieverAppHash string) error {
 	return nil
 }
 func (m *MockPublisher) PublishFollowEvent(

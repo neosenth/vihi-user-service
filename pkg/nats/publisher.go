@@ -269,8 +269,9 @@ type SMSOTPMessage struct {
 }
 
 type SMSData struct {
-	OTP           string `json:"otp"`
-	ExpiryMinutes int    `json:"expiryMinutes"`
+	OTP                        string `json:"otp"`
+	ExpiryMinutes              int    `json:"expiryMinutes"`
+	AndroidSmsRetrieverAppHash string `json:"androidSmsRetrieverAppHash,omitempty"`
 }
 
 // EmailOTPMessage represents the Email OTP message format
@@ -294,7 +295,7 @@ type EmailData struct {
 }
 
 // PublishSMSOTP publishes an SMS OTP message to NATS.
-func (p *Publisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
+func (p *Publisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName, androidSmsRetrieverAppHash string) error {
 	message := SMSOTPMessage{
 		Type:         "sms",
 		MessageID:    uuid.New().String(),
@@ -302,8 +303,9 @@ func (p *Publisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName 
 		Recipient:    phone,
 		TemplateName: templateName,
 		Data: SMSData{
-			OTP:           otp,
-			ExpiryMinutes: p.smsConfig.ExpiryMinutes,
+			OTP:                        otp,
+			ExpiryMinutes:              p.smsConfig.ExpiryMinutes,
+			AndroidSmsRetrieverAppHash: strings.TrimSpace(androidSmsRetrieverAppHash),
 		},
 	}
 

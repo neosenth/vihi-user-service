@@ -32,7 +32,7 @@ import (
 // Publisher is the interface for publishing OTP and user events (allows mocking in tests).
 type Publisher interface {
 	PublishEmailOTP(ctx context.Context, email, userName, otp, templateName, subject string) error
-	PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error
+	PublishSMSOTP(ctx context.Context, phone, otp, templateName, androidSmsRetrieverAppHash string) error
 	PublishFollowEvent(
 		ctx context.Context,
 		eventID, aggregateKey, followerID, followingID string,
@@ -609,7 +609,7 @@ func (s *UserService) SendOTP(ctx context.Context, userID uuid.UUID, otpType, ch
 		if user.Phone == nil {
 			return "", errutil.NewInternalError(ctx, "unable to send OTP to this account")
 		}
-		if err := s.natsPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.OTP.SMSVerificationTemplate); err != nil {
+		if err := s.natsPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.OTP.SMSVerificationTemplate, ""); err != nil {
 			return "", err
 		}
 	default:
@@ -845,7 +845,7 @@ func normalizePhone(phone string) string {
 // - If an unexpired, unverified OTP exists → resend same OTP (with cooldown between resends)
 // - Only generate new OTP if the existing one is expired or was successfully verified
 // - When creating new OTP, old unverified OTPs are automatically invalidated
-func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool, int64, error) {
+func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone, androidSmsRetrieverAppHash string) (bool, int64, error) {
 	// Validate phone format (E.164)
 	phone = strings.TrimSpace(phone)
 	if !strings.HasPrefix(phone, "+") {
@@ -912,7 +912,7 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 		}
 
 		// Cooldown passed - resend the same OTP
-		if err := s.natsPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.OTP.SMSVerificationTemplate); err != nil {
+		if err := s.natsPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.OTP.SMSVerificationTemplate, androidSmsRetrieverAppHash); err != nil {
 			return false, 0, err
 		}
 
@@ -955,7 +955,7 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone string) (bool
 	}
 
 	// Publish to NATS
-	if err := s.natsPublisher.PublishSMSOTP(ctx, phone, code, s.config.OTP.SMSVerificationTemplate); err != nil {
+	if err := s.natsPublisher.PublishSMSOTP(ctx, phone, code, s.config.OTP.SMSVerificationTemplate, androidSmsRetrieverAppHash); err != nil {
 		return false, 0, err
 	}
 
@@ -1770,7 +1770,7 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 			}
 
 			// Resend the same OTP
-			if err := s.natsPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.OTP.SMSSetPhoneTemplate); err != nil {
+			if err := s.natsPublisher.PublishSMSOTP(ctx, phone, existingOTP.Code, s.config.OTP.SMSSetPhoneTemplate, ""); err != nil {
 				return false, 0, isChange, err
 			}
 
@@ -1820,7 +1820,7 @@ func (s *UserService) InitiateSetPhone(ctx context.Context, userID uuid.UUID, ph
 	}
 
 	// Send SMS OTP
-	if err := s.natsPublisher.PublishSMSOTP(ctx, phone, code, s.config.OTP.SMSSetPhoneTemplate); err != nil {
+	if err := s.natsPublisher.PublishSMSOTP(ctx, phone, code, s.config.OTP.SMSSetPhoneTemplate, ""); err != nil {
 		return false, 0, isChange, err
 	}
 
@@ -1950,7 +1950,7 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 
 		// Resend the same OTP
 		if channel == "sms" {
-			if err := s.natsPublisher.PublishSMSOTP(ctx, recipient, existingOTP.Code, s.config.OTP.SMSPasswordChangeTemplate); err != nil {
+			if err := s.natsPublisher.PublishSMSOTP(ctx, recipient, existingOTP.Code, s.config.OTP.SMSPasswordChangeTemplate, ""); err != nil {
 				return false, 0, "", err
 			}
 		} else {
@@ -2000,7 +2000,7 @@ func (s *UserService) InitiatePasswordChange(ctx context.Context, userID uuid.UU
 
 	// Send OTP
 	if channel == "sms" {
-		if err := s.natsPublisher.PublishSMSOTP(ctx, recipient, code, s.config.OTP.SMSPasswordChangeTemplate); err != nil {
+		if err := s.natsPublisher.PublishSMSOTP(ctx, recipient, code, s.config.OTP.SMSPasswordChangeTemplate, ""); err != nil {
 			return false, 0, "", err
 		}
 	} else {
@@ -2160,7 +2160,7 @@ func (s *UserService) InitiateForgotPassword(ctx context.Context, identifier str
 			s.natsPublisher.PublishEmailOTP(ctx, *user.Email, userName, existingOTP.Code,
 				s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject)
 		} else if channel == "sms" && user.Phone != nil {
-			s.natsPublisher.PublishSMSOTP(ctx, *user.Phone, existingOTP.Code, s.config.OTP.SMSPasswordChangeTemplate)
+			s.natsPublisher.PublishSMSOTP(ctx, *user.Phone, existingOTP.Code, s.config.OTP.SMSPasswordChangeTemplate, "")
 		}
 
 		// Update last_sent_at
@@ -2208,7 +2208,7 @@ func (s *UserService) InitiateForgotPassword(ctx context.Context, identifier str
 		s.natsPublisher.PublishEmailOTP(ctx, *user.Email, userName, code,
 			s.config.OTP.EmailPasswordChangeTemplate, s.config.OTP.EmailPasswordChangeSubject)
 	} else if channel == "sms" && user.Phone != nil {
-		s.natsPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.OTP.SMSPasswordChangeTemplate)
+		s.natsPublisher.PublishSMSOTP(ctx, *user.Phone, code, s.config.OTP.SMSPasswordChangeTemplate, "")
 	}
 
 	return maskContact(identifier), 0, nil
@@ -2690,7 +2690,7 @@ func (s *UserService) RequestAccountDeletion(ctx context.Context, userID uuid.UU
 		s.natsPublisher.PublishEmailOTP(ctx, contact, userName, code,
 			s.config.OTP.EmailVerificationTemplate, "Account Deletion Verification")
 	} else {
-		s.natsPublisher.PublishSMSOTP(ctx, contact, code, s.config.OTP.SMSVerificationTemplate)
+		s.natsPublisher.PublishSMSOTP(ctx, contact, code, s.config.OTP.SMSVerificationTemplate, "")
 	}
 
 	return maskContact(contact), 0, nil

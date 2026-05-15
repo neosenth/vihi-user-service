@@ -35,9 +35,17 @@ type capturedUnfollowEvent struct {
 	reciprocalFollowExists *bool
 }
 
+type capturedSMSOTP struct {
+	phone                      string
+	otp                        string
+	templateName               string
+	androidSmsRetrieverAppHash string
+}
+
 type capturingPublisher struct {
 	followEvents   []capturedFollowEvent
 	unfollowEvents []capturedUnfollowEvent
+	smsOTPs        []capturedSMSOTP
 }
 
 type fakeBlockPolicy struct {
@@ -55,7 +63,13 @@ func (p *capturingPublisher) PublishEmailOTP(ctx context.Context, email, userNam
 	return nil
 }
 
-func (p *capturingPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName string) error {
+func (p *capturingPublisher) PublishSMSOTP(ctx context.Context, phone, otp, templateName, androidSmsRetrieverAppHash string) error {
+	p.smsOTPs = append(p.smsOTPs, capturedSMSOTP{
+		phone:                      phone,
+		otp:                        otp,
+		templateName:               templateName,
+		androidSmsRetrieverAppHash: androidSmsRetrieverAppHash,
+	})
 	return nil
 }
 
@@ -364,6 +378,22 @@ func TestUserService_SearchUsers_QueryTooShort(t *testing.T) {
 	_, _, err := svc.SearchUsers(ctx, "a", 10, 0)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errutil.ErrInvalidArgument)
+}
+
+func TestUserService_SendPhoneLoginOTP_ForwardsAndroidSmsRetrieverAppHash(t *testing.T) {
+	publisher := &capturingPublisher{}
+	svc, _ := mustNewUserServiceWithPublisher(t, publisher)
+	ctx := context.Background()
+
+	sent, retryAfter, err := svc.SendPhoneLoginOTP(ctx, "+15551234567", "FA+9qCX9VSu")
+	require.NoError(t, err)
+	assert.True(t, sent)
+	assert.Positive(t, retryAfter)
+	require.Len(t, publisher.smsOTPs, 1)
+	assert.Equal(t, "+15551234567", publisher.smsOTPs[0].phone)
+	assert.Len(t, publisher.smsOTPs[0].otp, 6)
+	assert.Equal(t, svc.config.OTP.SMSVerificationTemplate, publisher.smsOTPs[0].templateName)
+	assert.Equal(t, "FA+9qCX9VSu", publisher.smsOTPs[0].androidSmsRetrieverAppHash)
 }
 
 func TestUserService_FollowUser_PublishesStableEventMetadata(t *testing.T) {

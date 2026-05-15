@@ -532,7 +532,7 @@ func (h *UserHandler) GetFollowing(ctx context.Context, req *connect.Request[use
 
 // SendPhoneLoginOTP sends an OTP to the phone number
 func (h *UserHandler) SendPhoneLoginOTP(ctx context.Context, req *connect.Request[userv1.SendPhoneLoginOTPRequest]) (*connect.Response[userv1.SendPhoneLoginOTPResponse], error) {
-	sent, retryAfter, err := h.service.SendPhoneLoginOTP(ctx, req.Msg.Phone)
+	sent, retryAfter, err := h.service.SendPhoneLoginOTP(ctx, req.Msg.Phone, req.Msg.AndroidSmsRetrieverAppHash)
 	if err != nil {
 		return nil, err
 	}
