@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -76,6 +77,10 @@ func (m *MockPublisher) PublishUnfollowEvent(
 	return nil
 }
 
+func (m *MockPublisher) PublishAccountDeletionEvent(ctx context.Context, eventType, eventID, aggregateKey string, data map[string]any) error {
+	return nil
+}
+
 // MockGoogleOAuth is a mock Google OAuth provider for tests (returns error by default).
 type MockGoogleOAuth struct {
 	VerifyIDTokenFunc         func(ctx context.Context, idToken string) (*google.GoogleTokenClaims, error)
@@ -109,15 +114,19 @@ type FakeUserRepo struct {
 	mu                                       sync.RWMutex
 	byID                                     map[uuid.UUID]*models.User
 	byEmail, byUsername, byPhone, byGoogleID map[string]*models.User
+	deletionJobs                             map[uuid.UUID]*models.AccountDeletionJob
+	accountDeletionMediaURLs                 map[uuid.UUID][]string
 }
 
 func NewFakeUserRepo() *FakeUserRepo {
 	return &FakeUserRepo{
-		byID:       make(map[uuid.UUID]*models.User),
-		byEmail:    make(map[string]*models.User),
-		byUsername: make(map[string]*models.User),
-		byPhone:    make(map[string]*models.User),
-		byGoogleID: make(map[string]*models.User),
+		byID:                     make(map[uuid.UUID]*models.User),
+		byEmail:                  make(map[string]*models.User),
+		byUsername:               make(map[string]*models.User),
+		byPhone:                  make(map[string]*models.User),
+		byGoogleID:               make(map[string]*models.User),
+		deletionJobs:             make(map[uuid.UUID]*models.AccountDeletionJob),
+		accountDeletionMediaURLs: make(map[uuid.UUID][]string),
 	}
 }
 
@@ -409,6 +418,22 @@ func (f *FakeUserRepo) SetDeletionPending(ctx context.Context, userID uuid.UUID,
 	u.DeletionScheduledAt = &scheduledAt
 	t := time.Now()
 	u.DeletionRequestedAt = &t
+	job, ok := f.deletionJobs[userID]
+	if !ok {
+		job = &models.AccountDeletionJob{
+			ID:        uuid.New(),
+			UserID:    userID,
+			CreatedAt: t,
+		}
+		f.deletionJobs[userID] = job
+	}
+	job.Status = "scheduled"
+	job.ScheduledAt = scheduledAt
+	job.RequestedAt = t
+	job.PurgeRequestedAt = nil
+	job.FinalizedAt = nil
+	job.LastError = nil
+	job.UpdatedAt = t
 	return nil
 }
 
@@ -422,7 +447,132 @@ func (f *FakeUserRepo) CancelDeletion(ctx context.Context, userID uuid.UUID) err
 	u.DeletionPending = false
 	u.DeletionScheduledAt = nil
 	u.DeletionRequestedAt = nil
+	if job, ok := f.deletionJobs[userID]; ok {
+		job.Status = "cancelled"
+		job.UpdatedAt = time.Now()
+	}
 	return nil
+}
+
+func (f *FakeUserRepo) GetDeletionJobByUser(ctx context.Context, userID uuid.UUID) (*models.AccountDeletionJob, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	job, ok := f.deletionJobs[userID]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	cp := *job
+	return &cp, nil
+}
+
+func (f *FakeUserRepo) ListDueDeletionJobs(ctx context.Context, now time.Time, limit int) ([]*models.AccountDeletionJob, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var jobs []*models.AccountDeletionJob
+	for _, job := range f.deletionJobs {
+		if (job.Status == "scheduled" || job.Status == "purge_requested" || job.Status == "running" || job.Status == "failed") && !job.ScheduledAt.After(now) {
+			cp := *job
+			jobs = append(jobs, &cp)
+		}
+	}
+	if limit > 0 && len(jobs) > limit {
+		jobs = jobs[:limit]
+	}
+	return jobs, nil
+}
+
+func (f *FakeUserRepo) MarkDeletionJobPurgeRequested(ctx context.Context, jobID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, job := range f.deletionJobs {
+		if job.ID == jobID {
+			now := time.Now()
+			job.Status = "purge_requested"
+			job.PurgeRequestedAt = &now
+			job.UpdatedAt = now
+			return nil
+		}
+	}
+	return errutil.ErrNotFound
+}
+
+func (f *FakeUserRepo) MarkDeletionTaskRunning(ctx context.Context, jobID uuid.UUID, serviceName string) error {
+	return nil
+}
+
+func (f *FakeUserRepo) MarkDeletionTaskCompleted(ctx context.Context, jobID uuid.UUID, serviceName string) error {
+	return nil
+}
+
+func (f *FakeUserRepo) MarkDeletionTaskFailed(ctx context.Context, jobID uuid.UUID, serviceName, message string) error {
+	return nil
+}
+
+func (f *FakeUserRepo) AllDeletionTasksCompleted(ctx context.Context, jobID uuid.UUID) (bool, error) {
+	return true, nil
+}
+
+func (f *FakeUserRepo) ListAccountDeletionMediaURLs(ctx context.Context, userID uuid.UUID) ([]string, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	urls := append([]string(nil), f.accountDeletionMediaURLs[userID]...)
+	if u, ok := f.byID[userID]; ok && u.AvatarURL != nil && strings.TrimSpace(*u.AvatarURL) != "" {
+		urls = append(urls, strings.TrimSpace(*u.AvatarURL))
+	}
+	return urls, nil
+}
+
+func (f *FakeUserRepo) PurgeUserLocalData(ctx context.Context, userID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.byID[userID]
+	if !ok {
+		return errutil.ErrNotFound
+	}
+	if u.Email != nil {
+		delete(f.byEmail, *u.Email)
+	}
+	if u.Phone != nil {
+		delete(f.byPhone, *u.Phone)
+	}
+	if u.GoogleID != nil {
+		delete(f.byGoogleID, *u.GoogleID)
+	}
+	delete(f.byUsername, u.Username)
+	u.Username = "deleted_" + strings.ReplaceAll(userID.String(), "-", "")
+	u.Email = nil
+	u.Phone = nil
+	u.PasswordHash = nil
+	u.AvatarURL = nil
+	u.Bio = nil
+	u.FirstName = nil
+	u.LastName = nil
+	u.Gender = nil
+	u.DateOfBirth = nil
+	u.Country = nil
+	u.AuthProvider = "local"
+	u.GoogleID = nil
+	u.Verified = false
+	u.DeletionPending = false
+	u.DeletionScheduledAt = nil
+	u.DeletionRequestedAt = nil
+	f.byUsername[u.Username] = u
+	return nil
+}
+
+func (f *FakeUserRepo) FinalizeDeletionJob(ctx context.Context, jobID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, job := range f.deletionJobs {
+		if job.ID == jobID {
+			now := time.Now()
+			job.Status = "completed"
+			job.FinalizedAt = &now
+			job.UpdatedAt = now
+			return nil
+		}
+	}
+	return errutil.ErrNotFound
 }
 
 // FakeSessionRepo is an in-memory SessionRepository for tests.

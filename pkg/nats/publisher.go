@@ -69,6 +69,10 @@ const (
 	UserEventTypeFollowCreated            = "vihi.user.follow.created"
 	UserEventTypeUnfollowCreated          = "vihi.user.unfollow.created"
 	UserEventTypeDiscoverySettingsUpdated = "user.discovery_settings.updated"
+	UserEventTypeAccountDeletionScheduled = "vihi.user.account_deletion.scheduled"
+	UserEventTypeAccountDeletionCancelled = "vihi.user.account_deletion.cancelled"
+	UserEventTypeAccountDeletionPurge     = "vihi.user.account_deletion.purge_requested"
+	UserEventTypeDeletionCleanupCompleted = "vihi.user.account_deletion.cleanup_completed"
 	UserEventSource                       = "/services/user-service"
 )
 
@@ -252,6 +256,45 @@ func (p *Publisher) PublishFeedDiscoverySettingsUpdated(
 	}
 	if _, err := p.js.PublishMsg(msg, nats.Context(ctx)); err != nil {
 		return fmt.Errorf("publish discovery settings event: %w", err)
+	}
+	return nil
+}
+
+func (p *Publisher) PublishAccountDeletionEvent(
+	ctx context.Context,
+	eventType, eventID, aggregateKey string,
+	data map[string]any,
+) error {
+	if p.userEventSubject == "" {
+		return nil
+	}
+	now := time.Now().UTC()
+	dataBytes, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("marshal account deletion event data: %w", err)
+	}
+	ce := CloudEventEnvelope{
+		SpecVersion: "1.0",
+		Type:        eventType,
+		Source:      UserEventSource,
+		ID:          eventID,
+		Time:        now,
+		Data:        dataBytes,
+	}
+	value, err := json.Marshal(ce)
+	if err != nil {
+		return fmt.Errorf("marshal account deletion CloudEvent: %w", err)
+	}
+	msg := &nats.Msg{
+		Subject: p.userEventSubject,
+		Data:    value,
+		Header: nats.Header{
+			"X-Message-Key": []string{aggregateKey},
+			"Nats-Msg-Id":   []string{ce.ID},
+		},
+	}
+	if _, err := p.js.PublishMsg(msg, nats.Context(ctx)); err != nil {
+		return fmt.Errorf("publish account deletion event: %w", err)
 	}
 	return nil
 }

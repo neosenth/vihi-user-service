@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"vihi-user-service/internal/models"
@@ -38,10 +39,36 @@ type UserRepository interface {
 	MarkVerified(ctx context.Context, userID uuid.UUID) error
 	SetDeletionPending(ctx context.Context, userID uuid.UUID, scheduledAt time.Time) error
 	CancelDeletion(ctx context.Context, userID uuid.UUID) error
+	GetDeletionJobByUser(ctx context.Context, userID uuid.UUID) (*models.AccountDeletionJob, error)
+	ListDueDeletionJobs(ctx context.Context, now time.Time, limit int) ([]*models.AccountDeletionJob, error)
+	MarkDeletionJobPurgeRequested(ctx context.Context, jobID uuid.UUID) error
+	MarkDeletionTaskRunning(ctx context.Context, jobID uuid.UUID, serviceName string) error
+	MarkDeletionTaskCompleted(ctx context.Context, jobID uuid.UUID, serviceName string) error
+	MarkDeletionTaskFailed(ctx context.Context, jobID uuid.UUID, serviceName, message string) error
+	AllDeletionTasksCompleted(ctx context.Context, jobID uuid.UUID) (bool, error)
+	ListAccountDeletionMediaURLs(ctx context.Context, userID uuid.UUID) ([]string, error)
+	PurgeUserLocalData(ctx context.Context, userID uuid.UUID) error
+	FinalizeDeletionJob(ctx context.Context, jobID uuid.UUID) error
 }
 
 type userRepository struct {
 	db *sql.DB
+}
+
+var accountDeletionTaskServices = []string{
+	"user",
+	"content",
+	"video",
+	"interaction",
+	"chat",
+	"gig",
+	"verification",
+	"notification",
+	"feed",
+	"search",
+	"share_link",
+	"ai",
+	"localization",
 }
 
 func NewUserRepository(db *sql.DB) UserRepository {
@@ -75,7 +102,8 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, follower_count, following_count,
+		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE id = $1
@@ -83,14 +111,15 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 	user := &models.User{}
 	var email, phone, passwordHash, avatarURL, bio, googleID sql.NullString
 	var firstName, lastName, gender, country sql.NullString
-	var dateOfBirth sql.NullTime
-	var lastUsernameChange sql.NullTime
+	var dateOfBirth, lastUsernameChange sql.NullTime
+	var deletionScheduledAt, deletionRequestedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, id).Scan(
 		&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-		&user.Verified, &user.FollowerCount, &user.FollowingCount,
+		&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+		&user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -105,6 +134,12 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 	}
 	if lastUsernameChange.Valid {
 		user.LastUsernameChange = &lastUsernameChange.Time
+	}
+	if deletionScheduledAt.Valid {
+		user.DeletionScheduledAt = &deletionScheduledAt.Time
+	}
+	if deletionRequestedAt.Valid {
+		user.DeletionRequestedAt = &deletionRequestedAt.Time
 	}
 	return user, nil
 }
@@ -148,7 +183,8 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, follower_count, following_count,
+		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE LOWER(email) = LOWER($1)
@@ -157,12 +193,14 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.
 	var emailVal, phone, passwordHash, avatarURL, bio, googleID sql.NullString
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
+	var deletionScheduledAt, deletionRequestedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, email).Scan(
 		&user.ID, &user.Username, &emailVal, &phone, &passwordHash, &user.Role,
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-		&user.Verified, &user.FollowerCount, &user.FollowingCount,
+		&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+		&user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -178,6 +216,12 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.
 	if lastUsernameChange.Valid {
 		user.LastUsernameChange = &lastUsernameChange.Time
 	}
+	if deletionScheduledAt.Valid {
+		user.DeletionScheduledAt = &deletionScheduledAt.Time
+	}
+	if deletionRequestedAt.Valid {
+		user.DeletionRequestedAt = &deletionRequestedAt.Time
+	}
 	return user, nil
 }
 
@@ -186,7 +230,8 @@ func (r *userRepository) GetByUsername(ctx context.Context, username string) (*m
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, follower_count, following_count,
+		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE username = $1
@@ -195,12 +240,14 @@ func (r *userRepository) GetByUsername(ctx context.Context, username string) (*m
 	var email, phone, passwordHash, avatarURL, bio, googleID sql.NullString
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
+	var deletionScheduledAt, deletionRequestedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, username).Scan(
 		&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-		&user.Verified, &user.FollowerCount, &user.FollowingCount,
+		&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+		&user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -216,6 +263,12 @@ func (r *userRepository) GetByUsername(ctx context.Context, username string) (*m
 	if lastUsernameChange.Valid {
 		user.LastUsernameChange = &lastUsernameChange.Time
 	}
+	if deletionScheduledAt.Valid {
+		user.DeletionScheduledAt = &deletionScheduledAt.Time
+	}
+	if deletionRequestedAt.Valid {
+		user.DeletionRequestedAt = &deletionRequestedAt.Time
+	}
 	return user, nil
 }
 
@@ -224,7 +277,8 @@ func (r *userRepository) GetByPhone(ctx context.Context, phone string) (*models.
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, follower_count, following_count,
+		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE phone = $1
@@ -233,12 +287,14 @@ func (r *userRepository) GetByPhone(ctx context.Context, phone string) (*models.
 	var email, phoneVal, passwordHash, avatarURL, bio, googleID sql.NullString
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
+	var deletionScheduledAt, deletionRequestedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, phone).Scan(
 		&user.ID, &user.Username, &email, &phoneVal, &passwordHash, &user.Role,
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-		&user.Verified, &user.FollowerCount, &user.FollowingCount,
+		&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+		&user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -254,6 +310,12 @@ func (r *userRepository) GetByPhone(ctx context.Context, phone string) (*models.
 	if lastUsernameChange.Valid {
 		user.LastUsernameChange = &lastUsernameChange.Time
 	}
+	if deletionScheduledAt.Valid {
+		user.DeletionScheduledAt = &deletionScheduledAt.Time
+	}
+	if deletionRequestedAt.Valid {
+		user.DeletionRequestedAt = &deletionRequestedAt.Time
+	}
 	return user, nil
 }
 
@@ -262,7 +324,8 @@ func (r *userRepository) GetByGoogleID(ctx context.Context, googleID string) (*m
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, follower_count, following_count,
+		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE google_id = $1
@@ -271,12 +334,14 @@ func (r *userRepository) GetByGoogleID(ctx context.Context, googleID string) (*m
 	var email, phone, passwordHash, avatarURL, bio, googleIDVal sql.NullString
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
+	var deletionScheduledAt, deletionRequestedAt sql.NullTime
 	err := r.db.QueryRowContext(ctx, query, googleID).Scan(
 		&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleIDVal, &lastUsernameChange, &user.UsernameChangeCount,
-		&user.Verified, &user.FollowerCount, &user.FollowingCount,
+		&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+		&user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
 	if err != nil {
@@ -291,6 +356,12 @@ func (r *userRepository) GetByGoogleID(ctx context.Context, googleID string) (*m
 	}
 	if lastUsernameChange.Valid {
 		user.LastUsernameChange = &lastUsernameChange.Time
+	}
+	if deletionScheduledAt.Valid {
+		user.DeletionScheduledAt = &deletionScheduledAt.Time
+	}
+	if deletionRequestedAt.Valid {
+		user.DeletionRequestedAt = &deletionRequestedAt.Time
 	}
 	return user, nil
 }
@@ -365,7 +436,8 @@ func (r *userRepository) List(ctx context.Context, limit, offset int) ([]*models
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, follower_count, following_count,
+		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		ORDER BY created_at DESC
@@ -383,12 +455,14 @@ func (r *userRepository) List(ctx context.Context, limit, offset int) ([]*models
 		var email, phone, passwordHash, avatarURL, bio, googleID sql.NullString
 		var firstName, lastName, gender, country sql.NullString
 		var dateOfBirth, lastUsernameChange sql.NullTime
+		var deletionScheduledAt, deletionRequestedAt sql.NullTime
 		err := rows.Scan(
 			&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
 			&avatarURL, &bio,
 			&firstName, &lastName, &gender, &dateOfBirth, &country,
 			&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-			&user.Verified, &user.FollowerCount, &user.FollowingCount,
+			&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+			&user.FollowerCount, &user.FollowingCount,
 			&user.CreatedAt, &user.UpdatedAt,
 		)
 		if err != nil {
@@ -400,6 +474,12 @@ func (r *userRepository) List(ctx context.Context, limit, offset int) ([]*models
 		}
 		if lastUsernameChange.Valid {
 			user.LastUsernameChange = &lastUsernameChange.Time
+		}
+		if deletionScheduledAt.Valid {
+			user.DeletionScheduledAt = &deletionScheduledAt.Time
+		}
+		if deletionRequestedAt.Valid {
+			user.DeletionRequestedAt = &deletionRequestedAt.Time
 		}
 		users = append(users, user)
 	}
@@ -430,7 +510,8 @@ func (r *userRepository) Search(ctx context.Context, searchQuery string, limit, 
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, follower_count, following_count,
+		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE username ILIKE $1 OR first_name ILIKE $1 OR last_name ILIKE $1
@@ -451,12 +532,14 @@ func (r *userRepository) Search(ctx context.Context, searchQuery string, limit, 
 		var email, phone, passwordHash, avatarURL, bio, googleID sql.NullString
 		var firstName, lastName, gender, country sql.NullString
 		var dateOfBirth, lastUsernameChange sql.NullTime
+		var deletionScheduledAt, deletionRequestedAt sql.NullTime
 		err := rows.Scan(
 			&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
 			&avatarURL, &bio,
 			&firstName, &lastName, &gender, &dateOfBirth, &country,
 			&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-			&user.Verified, &user.FollowerCount, &user.FollowingCount,
+			&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+			&user.FollowerCount, &user.FollowingCount,
 			&user.CreatedAt, &user.UpdatedAt,
 		)
 		if err != nil {
@@ -468,6 +551,12 @@ func (r *userRepository) Search(ctx context.Context, searchQuery string, limit, 
 		}
 		if lastUsernameChange.Valid {
 			user.LastUsernameChange = &lastUsernameChange.Time
+		}
+		if deletionScheduledAt.Valid {
+			user.DeletionScheduledAt = &deletionScheduledAt.Time
+		}
+		if deletionRequestedAt.Valid {
+			user.DeletionRequestedAt = &deletionRequestedAt.Time
 		}
 		users = append(users, user)
 	}
@@ -506,7 +595,8 @@ func (r *userRepository) GetByRole(ctx context.Context, role string, limit, offs
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, follower_count, following_count,
+		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE role = $1
@@ -525,12 +615,14 @@ func (r *userRepository) GetByRole(ctx context.Context, role string, limit, offs
 		var email, phone, passwordHash, avatarURL, bio, googleID sql.NullString
 		var firstName, lastName, gender, country sql.NullString
 		var dateOfBirth, lastUsernameChange sql.NullTime
+		var deletionScheduledAt, deletionRequestedAt sql.NullTime
 		err := rows.Scan(
 			&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
 			&avatarURL, &bio,
 			&firstName, &lastName, &gender, &dateOfBirth, &country,
 			&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-			&user.Verified, &user.FollowerCount, &user.FollowingCount,
+			&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+			&user.FollowerCount, &user.FollowingCount,
 			&user.CreatedAt, &user.UpdatedAt,
 		)
 		if err != nil {
@@ -542,6 +634,12 @@ func (r *userRepository) GetByRole(ctx context.Context, role string, limit, offs
 		}
 		if lastUsernameChange.Valid {
 			user.LastUsernameChange = &lastUsernameChange.Time
+		}
+		if deletionScheduledAt.Valid {
+			user.DeletionScheduledAt = &deletionScheduledAt.Time
+		}
+		if deletionRequestedAt.Valid {
+			user.DeletionRequestedAt = &deletionRequestedAt.Time
 		}
 		users = append(users, user)
 	}
@@ -602,13 +700,206 @@ func (r *userRepository) UnlinkGoogle(ctx context.Context, userID uuid.UUID) err
 }
 
 func (r *userRepository) SetDeletionPending(ctx context.Context, userID uuid.UUID, scheduledAt time.Time) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
 	query := `
 		UPDATE users
 		SET deletion_pending = TRUE, deletion_scheduled_at = $2, 
 		    deletion_requested_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1
 	`
-	result, err := r.db.ExecContext(ctx, query, userID, scheduledAt)
+	result, err := tx.ExecContext(ctx, query, userID, scheduledAt)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return errutil.ErrNotFound
+	}
+
+	var jobID uuid.UUID
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO account_deletion_jobs (user_id, status, scheduled_at, requested_at, updated_at)
+		VALUES ($1, 'scheduled', $2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+		ON CONFLICT (user_id) DO UPDATE
+		SET status = 'scheduled',
+		    scheduled_at = EXCLUDED.scheduled_at,
+		    requested_at = CURRENT_TIMESTAMP,
+		    purge_requested_at = NULL,
+		    finalized_at = NULL,
+		    last_error = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		RETURNING id
+	`, userID, scheduledAt).Scan(&jobID)
+	if err != nil {
+		return err
+	}
+
+	for _, serviceName := range accountDeletionTaskServices {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO account_deletion_tasks (deletion_job_id, service_name, status, attempts, updated_at)
+			VALUES ($1, $2, 'pending', 0, CURRENT_TIMESTAMP)
+			ON CONFLICT (deletion_job_id, service_name) DO UPDATE
+			SET status = 'pending',
+			    attempts = 0,
+			    last_attempt_at = NULL,
+			    completed_at = NULL,
+			    last_error = NULL,
+			    updated_at = CURRENT_TIMESTAMP
+		`, jobID, serviceName); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+func (r *userRepository) CancelDeletion(ctx context.Context, userID uuid.UUID) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	query := `
+		UPDATE users
+		SET deletion_pending = FALSE, deletion_scheduled_at = NULL, 
+		    deletion_requested_at = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`
+	result, err := tx.ExecContext(ctx, query, userID)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return errutil.ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE account_deletion_jobs
+		SET status = 'cancelled',
+		    last_error = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE user_id = $1 AND status <> 'completed'
+	`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE account_deletion_tasks
+		SET status = 'cancelled',
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE deletion_job_id IN (
+			SELECT id FROM account_deletion_jobs WHERE user_id = $1
+		)
+		AND status <> 'completed'
+	`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *userRepository) GetDeletionJobByUser(ctx context.Context, userID uuid.UUID) (*models.AccountDeletionJob, error) {
+	job := &models.AccountDeletionJob{}
+	var purgeRequestedAt, finalizedAt sql.NullTime
+	var lastError sql.NullString
+	err := r.db.QueryRowContext(ctx, `
+		SELECT id, user_id, status, scheduled_at, requested_at, purge_requested_at,
+		       finalized_at, last_error, created_at, updated_at
+		FROM account_deletion_jobs
+		WHERE user_id = $1
+	`, userID).Scan(
+		&job.ID,
+		&job.UserID,
+		&job.Status,
+		&job.ScheduledAt,
+		&job.RequestedAt,
+		&purgeRequestedAt,
+		&finalizedAt,
+		&lastError,
+		&job.CreatedAt,
+		&job.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errutil.ErrNotFound
+		}
+		return nil, err
+	}
+	if purgeRequestedAt.Valid {
+		job.PurgeRequestedAt = &purgeRequestedAt.Time
+	}
+	if finalizedAt.Valid {
+		job.FinalizedAt = &finalizedAt.Time
+	}
+	if lastError.Valid {
+		job.LastError = &lastError.String
+	}
+	return job, nil
+}
+
+func (r *userRepository) ListDueDeletionJobs(ctx context.Context, now time.Time, limit int) ([]*models.AccountDeletionJob, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, user_id, status, scheduled_at, requested_at, purge_requested_at,
+		       finalized_at, last_error, created_at, updated_at
+		FROM account_deletion_jobs
+		WHERE status IN ('scheduled', 'purge_requested', 'running', 'failed') AND scheduled_at <= $1
+		ORDER BY scheduled_at ASC
+		LIMIT $2
+	`, now, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var jobs []*models.AccountDeletionJob
+	for rows.Next() {
+		job := &models.AccountDeletionJob{}
+		var purgeRequestedAt, finalizedAt sql.NullTime
+		var lastError sql.NullString
+		if err := rows.Scan(
+			&job.ID,
+			&job.UserID,
+			&job.Status,
+			&job.ScheduledAt,
+			&job.RequestedAt,
+			&purgeRequestedAt,
+			&finalizedAt,
+			&lastError,
+			&job.CreatedAt,
+			&job.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if purgeRequestedAt.Valid {
+			job.PurgeRequestedAt = &purgeRequestedAt.Time
+		}
+		if finalizedAt.Valid {
+			job.FinalizedAt = &finalizedAt.Time
+		}
+		if lastError.Valid {
+			job.LastError = &lastError.String
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}
+
+func (r *userRepository) MarkDeletionJobPurgeRequested(ctx context.Context, jobID uuid.UUID) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE account_deletion_jobs
+		SET status = 'purge_requested',
+		    purge_requested_at = COALESCE(purge_requested_at, CURRENT_TIMESTAMP),
+		    last_error = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1 AND status IN ('scheduled', 'purge_requested', 'running', 'failed')
+	`, jobID)
 	if err != nil {
 		return err
 	}
@@ -619,14 +910,184 @@ func (r *userRepository) SetDeletionPending(ctx context.Context, userID uuid.UUI
 	return nil
 }
 
-func (r *userRepository) CancelDeletion(ctx context.Context, userID uuid.UUID) error {
-	query := `
+func (r *userRepository) MarkDeletionTaskRunning(ctx context.Context, jobID uuid.UUID, serviceName string) error {
+	return r.updateDeletionTaskStatus(ctx, jobID, serviceName, "running", nil)
+}
+
+func (r *userRepository) MarkDeletionTaskCompleted(ctx context.Context, jobID uuid.UUID, serviceName string) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE account_deletion_tasks
+		SET status = 'completed',
+		    completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
+		    last_error = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE deletion_job_id = $1 AND service_name = $2
+	`, jobID, serviceName)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
+}
+
+func (r *userRepository) MarkDeletionTaskFailed(ctx context.Context, jobID uuid.UUID, serviceName, message string) error {
+	return r.updateDeletionTaskStatus(ctx, jobID, serviceName, "failed", &message)
+}
+
+func (r *userRepository) updateDeletionTaskStatus(ctx context.Context, jobID uuid.UUID, serviceName, status string, message *string) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE account_deletion_tasks
+		SET status = $3,
+		    attempts = attempts + 1,
+		    last_attempt_at = CURRENT_TIMESTAMP,
+		    last_error = $4,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE deletion_job_id = $1 AND service_name = $2
+	`, jobID, serviceName, status, message)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return errutil.ErrNotFound
+	}
+	return nil
+}
+
+func (r *userRepository) AllDeletionTasksCompleted(ctx context.Context, jobID uuid.UUID) (bool, error) {
+	var pending int
+	if err := r.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM account_deletion_tasks
+		WHERE deletion_job_id = $1 AND status <> 'completed'
+	`, jobID).Scan(&pending); err != nil {
+		return false, err
+	}
+	return pending == 0, nil
+}
+
+func (r *userRepository) ListAccountDeletionMediaURLs(ctx context.Context, userID uuid.UUID) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT avatar_url AS media_url
+		FROM users
+		WHERE id = $1 AND COALESCE(avatar_url, '') <> ''
+		UNION
+		SELECT a.media_url
+		FROM support_ticket_attachments a
+		JOIN support_tickets t ON t.id = a.ticket_id
+		WHERE t.user_id = $1 AND COALESCE(a.media_url, '') <> ''
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var urls []string
+	for rows.Next() {
+		var mediaURL string
+		if err := rows.Scan(&mediaURL); err != nil {
+			return nil, err
+		}
+		mediaURL = strings.TrimSpace(mediaURL)
+		if mediaURL != "" {
+			urls = append(urls, mediaURL)
+		}
+	}
+	return urls, rows.Err()
+}
+
+func (r *userRepository) PurgeUserLocalData(ctx context.Context, userID uuid.UUID) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var phone sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT phone FROM users WHERE id = $1`, userID).Scan(&phone); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errutil.ErrNotFound
+		}
+		return err
+	}
+
+	statements := []struct {
+		query string
+		args  []any
+	}{
+		{`DELETE FROM sessions WHERE user_id = $1`, []any{userID}},
+		{`DELETE FROM otps WHERE user_id = $1`, []any{userID}},
+		{`DELETE FROM follows WHERE follower_id = $1 OR following_id = $1`, []any{userID}},
+		{`DELETE FROM user_blocks WHERE blocker_id = $1 OR blocked_id = $1`, []any{userID}},
+		{`DELETE FROM user_presence_settings WHERE user_id = $1`, []any{userID}},
+		{`DELETE FROM user_presence_state WHERE user_id = $1`, []any{userID}},
+		{`DELETE FROM user_discovery_settings WHERE user_id = $1`, []any{userID}},
+		{`DELETE FROM support_tickets WHERE user_id = $1`, []any{userID}},
+	}
+	if phone.Valid && phone.String != "" {
+		statements = append(statements, struct {
+			query string
+			args  []any
+		}{`DELETE FROM phone_login_otps WHERE phone = $1`, []any{phone.String}})
+	}
+	for _, stmt := range statements {
+		if _, err := tx.ExecContext(ctx, stmt.query, stmt.args...); err != nil {
+			return err
+		}
+	}
+
+	result, err := tx.ExecContext(ctx, `
 		UPDATE users
-		SET deletion_pending = FALSE, deletion_scheduled_at = NULL, 
-		    deletion_requested_at = NULL, updated_at = CURRENT_TIMESTAMP
+		SET username = 'deleted_' || replace(id::text, '-', ''),
+		    email = NULL,
+		    phone = NULL,
+		    password_hash = NULL,
+		    avatar_url = NULL,
+		    bio = NULL,
+		    first_name = NULL,
+		    last_name = NULL,
+		    gender = NULL,
+		    date_of_birth = NULL,
+		    country = NULL,
+		    auth_provider = 'local',
+		    google_id = NULL,
+		    verified = FALSE,
+		    is_banned = FALSE,
+		    banned_until = NULL,
+		    ban_reason = NULL,
+		    banned_at = NULL,
+		    banned_by = NULL,
+		    follower_count = 0,
+		    following_count = 0,
+		    deletion_pending = FALSE,
+		    deletion_scheduled_at = NULL,
+		    deletion_requested_at = NULL,
+		    updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1
-	`
-	result, err := r.db.ExecContext(ctx, query, userID)
+	`, userID)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return errutil.ErrNotFound
+	}
+
+	return tx.Commit()
+}
+
+func (r *userRepository) FinalizeDeletionJob(ctx context.Context, jobID uuid.UUID) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE account_deletion_jobs
+		SET status = 'completed',
+		    finalized_at = COALESCE(finalized_at, CURRENT_TIMESTAMP),
+		    last_error = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+	`, jobID)
 	if err != nil {
 		return err
 	}

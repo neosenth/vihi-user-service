@@ -220,6 +220,22 @@ func main() {
 	serviceCtx, serviceCancel := context.WithCancel(context.Background())
 	defer serviceCancel()
 	presenceService.Start(serviceCtx)
+	accountDeletionConsumer, err := natspkg.StartAccountDeletionCleanupConsumer(
+		serviceCtx,
+		cfg.NATS.Servers,
+		cfg.NATS.AuthToken,
+		cfg.NATS.UserEventSubject,
+		"vihi-user-service-account-deletion",
+		func(ctx context.Context, event natspkg.AccountDeletionCleanupCompleted) error {
+			return userService.HandleAccountDeletionCleanupCompleted(ctx, event.UserID, event.DeletionJobID, event.ServiceName)
+		},
+	)
+	if err != nil {
+		log.Printf("Warning: account deletion cleanup consumer disabled: %v", err)
+	} else {
+		defer accountDeletionConsumer.Close()
+		log.Println("Started account deletion cleanup consumer")
+	}
 
 	// Initialize Interceptors
 	interceptors := []connect.Interceptor{
@@ -295,6 +311,11 @@ func main() {
 	// Start background cleanup goroutine for expired sessions and OTPs
 	cleanupTicker := time.NewTicker(1 * time.Hour)
 	go func() {
+		if err := userService.ProcessDueAccountDeletionJobs(context.Background(), 50); err != nil {
+			log.Printf("Failed to process due account deletion jobs on startup: %v", err)
+		}
+	}()
+	go func() {
 		for range cleanupTicker.C {
 			ctx := context.Background()
 			if err := sessionRepo.DeleteExpired(ctx); err != nil {
@@ -305,6 +326,9 @@ func main() {
 			}
 			if err := phoneOTPRepo.DeleteExpired(ctx); err != nil {
 				log.Printf("Failed to cleanup expired phone OTPs: %v", err)
+			}
+			if err := userService.ProcessDueAccountDeletionJobs(ctx, 50); err != nil {
+				log.Printf("Failed to process due account deletion jobs: %v", err)
 			}
 			log.Println("Completed periodic cleanup of expired sessions and OTPs")
 		}

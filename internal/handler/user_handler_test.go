@@ -288,6 +288,37 @@ func TestInternalUserServiceHandler_ValidateToken_Invalid(t *testing.T) {
 	assert.False(t, resp.Msg.Valid)
 }
 
+func TestUserHandler_RequestAccountDeletion_UsesAuthContext(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	userID := uuid.New()
+	ctx := middleware.SetUserContext(context.Background(), userID.String(), models.RoleUser)
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:        userID,
+		Username:  "delete_me",
+		Role:      models.RoleUser,
+		Verified:  true,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}))
+
+	resp, err := h.RequestAccountDeletion(ctx, connect.NewRequest(&userv1.RequestAccountDeletionRequest{
+		UserId: uuid.NewString(),
+	}))
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, connect.CodePermissionDenied, connect.CodeOf(err))
+
+	resp, err = h.RequestAccountDeletion(ctx, connect.NewRequest(&userv1.RequestAccountDeletionRequest{}))
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.True(t, resp.Msg.Success)
+
+	got, err := userRepo.GetByID(ctx, userID)
+	require.NoError(t, err)
+	assert.True(t, got.DeletionPending)
+	assert.NotNil(t, got.DeletionScheduledAt)
+}
+
 func TestInternalUserServiceHandler_GetUser_InvalidUUID(t *testing.T) {
 	ih := mustNewInternalUserHandler(t)
 	ctx := context.Background()

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -42,10 +43,18 @@ type capturedSMSOTP struct {
 	androidSmsRetrieverAppHash string
 }
 
+type capturedAccountDeletionEvent struct {
+	eventType    string
+	eventID      string
+	aggregateKey string
+	data         map[string]any
+}
+
 type capturingPublisher struct {
-	followEvents   []capturedFollowEvent
-	unfollowEvents []capturedUnfollowEvent
-	smsOTPs        []capturedSMSOTP
+	followEvents          []capturedFollowEvent
+	unfollowEvents        []capturedUnfollowEvent
+	smsOTPs               []capturedSMSOTP
+	accountDeletionEvents []capturedAccountDeletionEvent
 }
 
 type fakeBlockPolicy struct {
@@ -105,6 +114,16 @@ func (p *capturingPublisher) PublishUnfollowEvent(
 		followerID:             followerID,
 		followingID:            followingID,
 		reciprocalFollowExists: reciprocalFollowExists,
+	})
+	return nil
+}
+
+func (p *capturingPublisher) PublishAccountDeletionEvent(ctx context.Context, eventType, eventID, aggregateKey string, data map[string]any) error {
+	p.accountDeletionEvents = append(p.accountDeletionEvents, capturedAccountDeletionEvent{
+		eventType:    eventType,
+		eventID:      eventID,
+		aggregateKey: aggregateKey,
+		data:         data,
 	})
 	return nil
 }
@@ -443,6 +462,146 @@ func TestUserService_UnfollowUser_PublishesStableEventMetadata(t *testing.T) {
 	assert.Equal(t, target.ID.String(), got.followingID)
 	require.NotNil(t, got.reciprocalFollowExists)
 	assert.True(t, *got.reciprocalFollowExists)
+}
+
+func TestRequestAccountDeletionSchedulesAndRevokesSessions(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+	userRepo := svc.userRepo.(*FakeUserRepo)
+	sessionRepo := svc.sessionRepo.(*FakeSessionRepo)
+	sessionCache := svc.sessionCache.(*FakeSessionCache)
+
+	userID := uuid.New()
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:        userID,
+		Username:  "delete_me",
+		Role:      models.RoleUser,
+		Verified:  true,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}))
+
+	session := &models.Session{
+		ID:           uuid.New(),
+		UserID:       userID,
+		Token:        "access-token",
+		RefreshToken: "refresh-token",
+		ExpiresAt:    time.Now().Add(time.Hour),
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}
+	require.NoError(t, sessionRepo.Create(ctx, session))
+	require.NoError(t, sessionCache.SetAccessToken(ctx, session.Token, time.Hour))
+
+	scheduledAt, err := svc.RequestAccountDeletion(ctx, userID)
+	require.NoError(t, err)
+	assert.WithinDuration(t, time.Now().Add(30*24*time.Hour), scheduledAt, 5*time.Second)
+
+	got, err := userRepo.GetByID(ctx, userID)
+	require.NoError(t, err)
+	require.True(t, got.DeletionPending)
+	require.NotNil(t, got.DeletionScheduledAt)
+
+	_, err = sessionRepo.GetByRefreshToken(ctx, session.RefreshToken)
+	assert.ErrorIs(t, err, errutil.ErrNotFound)
+	exists, err := sessionCache.ExistsAccessToken(ctx, session.Token)
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
+func TestCancelAccountDeletionRejectsAfterDeadline(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+	userRepo := svc.userRepo.(*FakeUserRepo)
+	userID := uuid.New()
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:        userID,
+		Username:  "too_late",
+		Role:      models.RoleUser,
+		Verified:  true,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}))
+	require.NoError(t, userRepo.SetDeletionPending(ctx, userID, time.Now().Add(-time.Hour)))
+
+	err := svc.CancelAccountDeletion(ctx, userID)
+	require.Error(t, err)
+	assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
+}
+
+func TestRefreshTokenRejectsDeletionPendingUser(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+	userRepo := svc.userRepo.(*FakeUserRepo)
+	sessionRepo := svc.sessionRepo.(*FakeSessionRepo)
+	userID := uuid.New()
+	scheduledAt := time.Now().Add(30 * 24 * time.Hour)
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:                  userID,
+		Username:            "pending_refresh",
+		Role:                models.RoleUser,
+		Verified:            true,
+		DeletionPending:     true,
+		DeletionScheduledAt: &scheduledAt,
+		CreatedAt:           time.Now(),
+		UpdatedAt:           time.Now(),
+	}))
+	refreshToken, refreshExpires, err := svc.jwtManager.GenerateRefreshToken(userID, models.RoleUser)
+	require.NoError(t, err)
+	require.NoError(t, sessionRepo.Create(ctx, &models.Session{
+		ID:           uuid.New(),
+		UserID:       userID,
+		Token:        "access-token",
+		RefreshToken: refreshToken,
+		ExpiresAt:    refreshExpires,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}))
+
+	_, _, _, err = svc.RefreshToken(ctx, refreshToken)
+	require.Error(t, err)
+	assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
+}
+
+func TestValidateTokenReturnsDeletionState(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+	userRepo := svc.userRepo.(*FakeUserRepo)
+	sessionRepo := svc.sessionRepo.(*FakeSessionRepo)
+	sessionCache := svc.sessionCache.(*FakeSessionCache)
+	userID := uuid.New()
+	scheduledAt := time.Now().Add(30 * 24 * time.Hour)
+	require.NoError(t, userRepo.Create(ctx, &models.User{
+		ID:                  userID,
+		Username:            "pending_token",
+		Role:                models.RoleUser,
+		Verified:            true,
+		DeletionPending:     true,
+		DeletionScheduledAt: &scheduledAt,
+		CreatedAt:           time.Now(),
+		UpdatedAt:           time.Now(),
+	}))
+	accessToken, accessExpires, err := svc.jwtManager.GenerateAccessToken(userID, "stale_name", models.RoleAdmin)
+	require.NoError(t, err)
+	require.NoError(t, sessionRepo.Create(ctx, &models.Session{
+		ID:           uuid.New(),
+		UserID:       userID,
+		Token:        accessToken,
+		RefreshToken: "refresh-token",
+		ExpiresAt:    accessExpires,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+	}))
+	require.NoError(t, sessionCache.SetAccessToken(ctx, accessToken, time.Hour))
+
+	gotID, username, role, _, deletionPending, gotScheduledAt, err := svc.ValidateToken(ctx, accessToken)
+	require.NoError(t, err)
+	assert.Equal(t, userID, gotID)
+	assert.Equal(t, "pending_token", username)
+	assert.Equal(t, models.RoleUser, role)
+	assert.True(t, deletionPending)
+	require.NotNil(t, gotScheduledAt)
+	assert.WithinDuration(t, scheduledAt, *gotScheduledAt, time.Second)
 }
 
 func mustNewUserService(t *testing.T) *UserService {

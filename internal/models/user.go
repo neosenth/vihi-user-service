@@ -69,6 +69,19 @@ type User struct {
 	UpdatedAt time.Time `db:"updated_at"`
 }
 
+type AccountDeletionJob struct {
+	ID               uuid.UUID  `db:"id"`
+	UserID           uuid.UUID  `db:"user_id"`
+	Status           string     `db:"status"`
+	ScheduledAt      time.Time  `db:"scheduled_at"`
+	RequestedAt      time.Time  `db:"requested_at"`
+	PurgeRequestedAt *time.Time `db:"purge_requested_at"`
+	FinalizedAt      *time.Time `db:"finalized_at"`
+	LastError        *string    `db:"last_error"`
+	CreatedAt        time.Time  `db:"created_at"`
+	UpdatedAt        time.Time  `db:"updated_at"`
+}
+
 // IsBannedNow checks if the user is currently banned (considering ban expiry)
 func (u *User) IsBannedNow() bool {
 	if !u.IsBanned {

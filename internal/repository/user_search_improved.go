@@ -65,7 +65,8 @@ func (r *userRepository) SearchImproved(ctx context.Context, searchQuery string,
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, follower_count, following_count,
+		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
 		WHERE (
@@ -113,12 +114,14 @@ func (r *userRepository) SearchImproved(ctx context.Context, searchQuery string,
 		var email, phone, passwordHash, avatarURL, bio, googleID sql.NullString
 		var firstName, lastName, gender, country sql.NullString
 		var dateOfBirth, lastUsernameChange sql.NullTime
+		var deletionScheduledAt, deletionRequestedAt sql.NullTime
 		err := rows.Scan(
 			&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
 			&avatarURL, &bio,
 			&firstName, &lastName, &gender, &dateOfBirth, &country,
 			&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-			&user.Verified, &user.FollowerCount, &user.FollowingCount,
+			&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+			&user.FollowerCount, &user.FollowingCount,
 			&user.CreatedAt, &user.UpdatedAt,
 		)
 		if err != nil {
@@ -130,6 +133,12 @@ func (r *userRepository) SearchImproved(ctx context.Context, searchQuery string,
 		}
 		if lastUsernameChange.Valid {
 			user.LastUsernameChange = &lastUsernameChange.Time
+		}
+		if deletionScheduledAt.Valid {
+			user.DeletionScheduledAt = &deletionScheduledAt.Time
+		}
+		if deletionRequestedAt.Valid {
+			user.DeletionRequestedAt = &deletionRequestedAt.Time
 		}
 		users = append(users, user)
 	}

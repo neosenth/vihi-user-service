@@ -52,19 +52,26 @@ func (h *InternalUserServiceHandler) ValidateToken(
 	ctx context.Context,
 	req *connect.Request[userv1.ValidateTokenRequest],
 ) (*connect.Response[userv1.ValidateTokenResponse], error) {
-	userID, username, role, expiresAt, err := h.service.ValidateToken(ctx, req.Msg.Token)
+	userID, username, role, expiresAt, deletionPending, deletionScheduledAt, err := h.service.ValidateToken(ctx, req.Msg.Token)
 	if err != nil {
 		return connect.NewResponse(&userv1.ValidateTokenResponse{
 			Valid: false,
 		}), nil
 	}
 
+	var deletionScheduledAtUnix int64
+	if deletionScheduledAt != nil {
+		deletionScheduledAtUnix = deletionScheduledAt.Unix()
+	}
+
 	return connect.NewResponse(&userv1.ValidateTokenResponse{
-		Valid:     true,
-		UserId:    userID.String(),
-		Username:  username,
-		Role:      role,
-		ExpiresAt: expiresAt.Unix(),
+		Valid:               true,
+		UserId:              userID.String(),
+		Username:            username,
+		Role:                role,
+		ExpiresAt:           expiresAt.Unix(),
+		DeletionPending:     deletionPending,
+		DeletionScheduledAt: deletionScheduledAtUnix,
 	}), nil
 }
 

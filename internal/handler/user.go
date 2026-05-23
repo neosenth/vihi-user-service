@@ -1866,33 +1866,32 @@ func (h *UserHandler) UnlinkGoogleAccount(ctx context.Context, req *connect.Requ
 }
 
 func (h *UserHandler) RequestAccountDeletion(ctx context.Context, req *connect.Request[userv1.RequestAccountDeletionRequest]) (*connect.Response[userv1.RequestAccountDeletionResponse], error) {
-	id, err := uuid.Parse(req.Msg.UserId)
+	id, err := authUserIDFromContext(ctx)
 	if err != nil {
-		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+		return nil, err
+	}
+	if req.Msg.UserId != "" && req.Msg.UserId != id.String() {
+		return nil, errutil.NewPermissionDeniedError(ctx, "cannot request deletion for another user", nil)
 	}
 
-	channel := "email"
-	if req.Msg.Channel == userv1.OTPChannel_OTP_CHANNEL_SMS {
-		channel = "sms"
-	}
-
-	maskedRecipient, retryAfter, err := h.service.RequestAccountDeletion(ctx, id, channel)
+	_, err = h.service.RequestAccountDeletion(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 
 	return connect.NewResponse(&userv1.RequestAccountDeletionResponse{
-		Success:           true,
-		Message:           "Verification code sent",
-		RetryAfterSeconds: retryAfter,
-		MaskedRecipient:   maskedRecipient,
+		Success: true,
+		Message: "Account deletion scheduled",
 	}), nil
 }
 
 func (h *UserHandler) ConfirmAccountDeletion(ctx context.Context, req *connect.Request[userv1.ConfirmAccountDeletionRequest]) (*connect.Response[userv1.ConfirmAccountDeletionResponse], error) {
-	id, err := uuid.Parse(req.Msg.UserId)
+	id, err := authUserIDFromContext(ctx)
 	if err != nil {
-		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+		return nil, err
+	}
+	if req.Msg.UserId != "" && req.Msg.UserId != id.String() {
+		return nil, errutil.NewPermissionDeniedError(ctx, "cannot request deletion for another user", nil)
 	}
 
 	deletionTime, err := h.service.ConfirmAccountDeletion(ctx, id, req.Msg.Code)
@@ -1908,9 +1907,12 @@ func (h *UserHandler) ConfirmAccountDeletion(ctx context.Context, req *connect.R
 }
 
 func (h *UserHandler) CancelAccountDeletion(ctx context.Context, req *connect.Request[userv1.CancelAccountDeletionRequest]) (*connect.Response[userv1.CancelAccountDeletionResponse], error) {
-	id, err := uuid.Parse(req.Msg.UserId)
+	id, err := authUserIDFromContext(ctx)
 	if err != nil {
-		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id", nil)
+		return nil, err
+	}
+	if req.Msg.UserId != "" && req.Msg.UserId != id.String() {
+		return nil, errutil.NewPermissionDeniedError(ctx, "cannot cancel deletion for another user", nil)
 	}
 
 	if err := h.service.CancelAccountDeletion(ctx, id); err != nil {

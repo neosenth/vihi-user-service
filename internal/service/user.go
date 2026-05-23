@@ -26,6 +26,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/google/uuid"
 )
 
@@ -45,6 +46,7 @@ type Publisher interface {
 		eventID, aggregateKey, followerID, followingID string,
 		reciprocalFollowExists *bool,
 	) error
+	PublishAccountDeletionEvent(ctx context.Context, eventType, eventID, aggregateKey string, data map[string]any) error
 }
 
 type PresenceHooks interface {
@@ -93,6 +95,15 @@ type UserService struct {
 	supportTicketRepo  repository.SupportTicketRepository
 	supportUploadCache repository.SupportUploadSessionCache
 }
+
+const (
+	AccountDeletionEventScheduled = "vihi.user.account_deletion.scheduled"
+	AccountDeletionEventCancelled = "vihi.user.account_deletion.cancelled"
+	AccountDeletionEventPurge     = "vihi.user.account_deletion.purge_requested"
+	AccountDeletionEventCompleted = "vihi.user.account_deletion.cleanup_completed"
+
+	accountDeletionUserTaskName = "user"
+)
 
 func NewUserService(
 	userRepo repository.UserRepository,
@@ -469,21 +480,21 @@ func (s *UserService) Authenticate(ctx context.Context, email, pwd string) (*mod
 	return user, accessToken, refreshToken, accessExpires, nil
 }
 
-func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUID, string, string, time.Time, error) {
+func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUID, string, string, time.Time, bool, *time.Time, error) {
 	claims, err := s.jwtManager.ValidateToken(token)
 	if err != nil {
-		return uuid.Nil, "", "", time.Time{}, errutil.ErrUnauthenticated
+		return uuid.Nil, "", "", time.Time{}, false, nil, errutil.ErrUnauthenticated
 	}
 
 	userID, err := uuid.Parse(claims.UserID)
 	if err != nil {
-		return uuid.Nil, "", "", time.Time{}, errutil.ErrUnauthenticated
+		return uuid.Nil, "", "", time.Time{}, false, nil, errutil.ErrUnauthenticated
 	}
 
 	// Redis-only: session must exist (invalidated tokens are removed from Redis)
 	exists, err := s.sessionCache.ExistsAccessToken(ctx, token)
 	if err != nil || !exists {
-		return uuid.Nil, "", "", time.Time{}, errutil.ErrUnauthenticated
+		return uuid.Nil, "", "", time.Time{}, false, nil, errutil.ErrUnauthenticated
 	}
 
 	expiresAt := time.Time{}
@@ -491,7 +502,12 @@ func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUI
 		expiresAt = claims.ExpiresAt.Time
 	}
 
-	return userID, claims.Username, claims.Role, expiresAt, nil
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return uuid.Nil, "", "", time.Time{}, false, nil, errutil.ErrUnauthenticated
+	}
+
+	return userID, user.Username, user.Role, expiresAt, user.DeletionPending, user.DeletionScheduledAt, nil
 }
 
 func (s *UserService) RefreshToken(ctx context.Context, refreshToken string) (string, string, time.Time, error) {
@@ -520,6 +536,10 @@ func (s *UserService) RefreshToken(ctx context.Context, refreshToken string) (st
 	// Check if user is verified (unverified cannot refresh)
 	if !user.Verified {
 		return "", "", time.Time{}, errutil.NewPermissionDeniedError(ctx, "account not verified", nil)
+	}
+
+	if user.DeletionPending {
+		return "", "", time.Time{}, connect.NewError(connect.CodeFailedPrecondition, errors.New("account deletion pending"))
 	}
 
 	// Check if user is banned
@@ -2632,116 +2652,38 @@ func (s *UserService) UnlinkGoogleAccount(ctx context.Context, userID uuid.UUID)
 	return s.userRepo.GetByID(ctx, userID)
 }
 
-func (s *UserService) RequestAccountDeletion(ctx context.Context, userID uuid.UUID, channel string) (string, int64, error) {
+func (s *UserService) RequestAccountDeletion(ctx context.Context, userID uuid.UUID) (time.Time, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
-		return "", 0, err
+		return time.Time{}, err
 	}
 
-	// Check if deletion already pending
 	if user.DeletionPending {
-		return "", 0, errutil.ErrAlreadyExists
-	}
-
-	// Determine contact for OTP
-	var contact string
-	if channel == "email" && user.Email != nil {
-		contact = *user.Email
-	} else if channel == "sms" && user.Phone != nil {
-		contact = *user.Phone
-	} else {
-		return "", 0, errutil.ErrInvalidArgument
-	}
-
-	// Check for existing OTP and cooldown
-	lastOTP, _ := s.otpRepo.GetLatestByUserAndType(ctx, user.ID, "account_deletion")
-	if lastOTP != nil {
-		cooldownRemaining := time.Until(lastOTP.LastSentAt.Add(s.config.OTP.Cooldown))
-		if cooldownRemaining > 0 {
-			return maskContact(contact), int64(cooldownRemaining.Seconds()), nil
+		if user.DeletionScheduledAt != nil {
+			return *user.DeletionScheduledAt, nil
 		}
 	}
 
-	// Generate OTP
-	code, _ := otp.GenerateNumericOTP(6)
-	expiresAt := time.Now().Add(s.config.OTP.Expiry)
-
-	otpRecord := &models.OTP{
-		ID:         uuid.New(),
-		UserID:     user.ID,
-		Code:       code,
-		Type:       "account_deletion",
-		Channel:    channel,
-		ExpiresAt:  expiresAt,
-		LastSentAt: time.Now(),
-		CreatedAt:  time.Now(),
-	}
-
-	if err := s.otpRepo.Create(ctx, otpRecord); err != nil {
-		return "", 0, err
-	}
-
-	// Send OTP
-	if channel == "email" {
-		userName := user.Username
-		if user.FirstName != nil {
-			userName = *user.FirstName
-		}
-		s.natsPublisher.PublishEmailOTP(ctx, contact, userName, code,
-			s.config.OTP.EmailVerificationTemplate, "Account Deletion Verification")
-	} else {
-		s.natsPublisher.PublishSMSOTP(ctx, contact, code, s.config.OTP.SMSVerificationTemplate, "")
-	}
-
-	return maskContact(contact), 0, nil
-}
-
-func (s *UserService) ConfirmAccountDeletion(ctx context.Context, userID uuid.UUID, code string) (time.Time, error) {
-	user, err := s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return time.Time{}, err
-	}
-
-	// Get latest OTP FIRST (without checking code) to track all attempts
-	otpRecord, err := s.otpRepo.GetLatestByUserAndType(ctx, userID, "account_deletion")
-	if err != nil {
-		return time.Time{}, errutil.ErrInvalidArgument
-	}
-
-	if otpRecord.VerifiedAt != nil || time.Now().After(otpRecord.ExpiresAt) {
-		return time.Time{}, errutil.ErrInvalidArgument
-	}
-
-	// Check attempts (max 5) to prevent brute-force
-	if otpRecord.Attempts >= 5 {
-		return time.Time{}, errutil.NewInvalidArgumentError(ctx, "too many attempts, please request a new OTP", nil)
-	}
-
-	// Increment attempts BEFORE checking code to track all attempts including wrong ones
-	if err := s.otpRepo.IncrementAttempts(ctx, otpRecord.ID); err != nil {
-		return time.Time{}, err
-	}
-
-	// SECURITY: Use constant-time comparison to prevent timing attacks
-	if !auth.ConstantTimeCompare(otpRecord.Code, code) {
-		return time.Time{}, errutil.ErrUnauthenticated
-	}
-
-	// Mark OTP as verified
-	if err := s.otpRepo.Verify(ctx, otpRecord.ID); err != nil {
-		return time.Time{}, err
-	}
-
-	// Schedule deletion (e.g., 30 days grace period)
 	deletionTime := time.Now().Add(30 * 24 * time.Hour)
 	if err := s.userRepo.SetDeletionPending(ctx, user.ID, deletionTime); err != nil {
 		return time.Time{}, err
 	}
+	job, err := s.userRepo.GetDeletionJobByUser(ctx, user.ID)
+	if err != nil {
+		return time.Time{}, err
+	}
 
-	// Revoke all sessions (DB + Redis)
+	// Revoke all existing sessions so normal app access stops immediately.
 	_, _ = s.invalidateSessionsForUser(ctx, userID, nil)
+	_ = s.publishAccountDeletionLifecycleEvent(ctx, AccountDeletionEventScheduled, user.ID, job.ID, "", map[string]any{
+		"deletion_scheduled_at": deletionTime.UTC().Format(time.RFC3339Nano),
+	})
 
 	return deletionTime, nil
+}
+
+func (s *UserService) ConfirmAccountDeletion(ctx context.Context, userID uuid.UUID, code string) (time.Time, error) {
+	return s.RequestAccountDeletion(ctx, userID)
 }
 
 func (s *UserService) CancelAccountDeletion(ctx context.Context, userID uuid.UUID) error {
@@ -2754,7 +2696,188 @@ func (s *UserService) CancelAccountDeletion(ctx context.Context, userID uuid.UUI
 		return errutil.ErrInvalidArgument
 	}
 
-	return s.userRepo.CancelDeletion(ctx, userID)
+	if user.DeletionScheduledAt != nil && !time.Now().Before(*user.DeletionScheduledAt) {
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New("account deletion can no longer be cancelled"))
+	}
+
+	job, err := s.userRepo.GetDeletionJobByUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if err := s.userRepo.CancelDeletion(ctx, userID); err != nil {
+		return err
+	}
+	_ = s.publishAccountDeletionLifecycleEvent(ctx, AccountDeletionEventCancelled, userID, job.ID, "", nil)
+	return nil
+}
+
+func (s *UserService) ProcessDueAccountDeletionJobs(ctx context.Context, limit int) error {
+	jobs, err := s.userRepo.ListDueDeletionJobs(ctx, time.Now().UTC(), limit)
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if err := s.processDueAccountDeletionJob(ctx, job); err != nil {
+			_ = s.userRepo.MarkDeletionTaskFailed(ctx, job.ID, accountDeletionUserTaskName, err.Error())
+		}
+	}
+	return nil
+}
+
+func (s *UserService) processDueAccountDeletionJob(ctx context.Context, job *models.AccountDeletionJob) error {
+	if err := s.userRepo.MarkDeletionJobPurgeRequested(ctx, job.ID); err != nil {
+		return err
+	}
+	if err := s.userRepo.MarkDeletionTaskRunning(ctx, job.ID, accountDeletionUserTaskName); err != nil {
+		return err
+	}
+	if err := s.purgeAccountDeletionMediaObjects(ctx, job.UserID); err != nil {
+		return err
+	}
+	if err := s.userRepo.PurgeUserLocalData(ctx, job.UserID); err != nil {
+		return err
+	}
+	if err := s.userRepo.MarkDeletionTaskCompleted(ctx, job.ID, accountDeletionUserTaskName); err != nil {
+		return err
+	}
+	_ = s.publishAccountDeletionLifecycleEvent(ctx, AccountDeletionEventPurge, job.UserID, job.ID, "", map[string]any{
+		"deletion_scheduled_at": job.ScheduledAt.UTC().Format(time.RFC3339Nano),
+		"purge_requested_at":    time.Now().UTC().Format(time.RFC3339Nano),
+	})
+	return s.finalizeDeletionJobIfReady(ctx, job.ID)
+}
+
+func (s *UserService) HandleAccountDeletionCleanupCompleted(ctx context.Context, userID, jobID uuid.UUID, serviceName string) error {
+	if strings.TrimSpace(serviceName) == "" {
+		return errutil.ErrInvalidArgument
+	}
+	job, err := s.userRepo.GetDeletionJobByUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if job.ID != jobID {
+		return errutil.ErrInvalidArgument
+	}
+	if err := s.userRepo.MarkDeletionTaskCompleted(ctx, jobID, serviceName); err != nil {
+		return err
+	}
+	return s.finalizeDeletionJobIfReady(ctx, jobID)
+}
+
+func (s *UserService) finalizeDeletionJobIfReady(ctx context.Context, jobID uuid.UUID) error {
+	ready, err := s.userRepo.AllDeletionTasksCompleted(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return nil
+	}
+	return s.userRepo.FinalizeDeletionJob(ctx, jobID)
+}
+
+func (s *UserService) publishAccountDeletionLifecycleEvent(ctx context.Context, eventType string, userID, jobID uuid.UUID, serviceName string, extra map[string]any) error {
+	if s.natsPublisher == nil {
+		return nil
+	}
+	eventID := uuid.NewString()
+	aggregateKey := "account_deletion:" + jobID.String()
+	data := map[string]any{
+		"event_id":        eventID,
+		"aggregate_key":   aggregateKey,
+		"user_id":         userID.String(),
+		"deletion_job_id": jobID.String(),
+		"occurred_at":     time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	if serviceName != "" {
+		data["service_name"] = serviceName
+	}
+	for key, value := range extra {
+		data[key] = value
+	}
+	return s.natsPublisher.PublishAccountDeletionEvent(ctx, eventType, eventID, aggregateKey, data)
+}
+
+func (s *UserService) purgeAccountDeletionMediaObjects(ctx context.Context, userID uuid.UUID) error {
+	if s.s3Client == nil {
+		return nil
+	}
+	bucket := strings.TrimSpace(s.config.Media.BucketName)
+	if bucket == "" {
+		return nil
+	}
+	mediaURLs, err := s.userRepo.ListAccountDeletionMediaURLs(ctx, userID)
+	if err != nil {
+		return err
+	}
+	seen := make(map[string]struct{}, len(mediaURLs))
+	for _, mediaURL := range mediaURLs {
+		key, ok := s.accountDeletionMediaObjectKey(userID, mediaURL)
+		if !ok {
+			continue
+		}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		if _, err := s.s3Client.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket: aws.String(bucket),
+			Key:    aws.String(key),
+		}); err != nil && !isObjectNotFoundError(err) {
+			return fmt.Errorf("delete account media object %q: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func (s *UserService) accountDeletionMediaObjectKey(userID uuid.UUID, rawURL string) (string, bool) {
+	key := s.mediaObjectKeyFromURL(rawURL)
+	if key == "" {
+		key = strings.TrimPrefix(strings.TrimSpace(rawURL), "/")
+	}
+	avatarPrefix := "avatars/" + userID.String() + "/"
+	switch {
+	case strings.HasPrefix(key, avatarPrefix):
+		return key, true
+	case strings.HasPrefix(key, "support/tickets/"):
+		return key, true
+	default:
+		return "", false
+	}
+}
+
+func (s *UserService) mediaObjectKeyFromURL(rawURL string) string {
+	parsed, err := neturl.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	cleanPath := strings.TrimPrefix(path.Clean(parsed.Path), "/")
+	if cleanPath == "." {
+		return ""
+	}
+	switch {
+	case host == normalizeConfiguredHost(s.config.Media.CDNDomain):
+		return cleanPath
+	case host == normalizeConfiguredHost(s.config.Storage.Endpoint):
+		bucket := strings.TrimSpace(s.config.Media.BucketName)
+		if bucket != "" && strings.HasPrefix(cleanPath, bucket+"/") {
+			return strings.TrimPrefix(cleanPath, bucket+"/")
+		}
+	case host == s.defaultMediaBucketHost():
+		return cleanPath
+	}
+	return ""
+}
+
+func isObjectNotFoundError(err error) bool {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "404", "NoSuchKey", "NotFound":
+			return true
+		}
+	}
+	return false
 }
 
 // Helper function to mask contact info
