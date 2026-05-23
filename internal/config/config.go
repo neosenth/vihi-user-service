@@ -105,7 +105,7 @@ type OTPConfig struct {
 	SMSSetPhoneTemplate       string
 	SMSPasswordChangeTemplate string
 
-	// Play Reviewer: when both set, this phone can log in with the fixed OTP (no SMS sent)
+	// App reviewer: when both set, this phone can log in with the fixed OTP (no SMS sent)
 	TestReviewerPhone string // E.164 e.g. +15551234567
 	TestReviewerOTP   string // 6-digit e.g. 123456
 }
@@ -242,9 +242,9 @@ func Load() *Config {
 			SMSSetPhoneTemplate:       getEnv("SMS_OTP_SET_PHONE_TEMPLATE", "NEOSENTH_OTP"),
 			SMSPasswordChangeTemplate: getEnv("SMS_OTP_PASSWORD_CHANGE_TEMPLATE", "NEOSENTH_OTP"),
 
-			// Play Reviewer test account (optional)
-			TestReviewerPhone: strings.TrimSpace(getEnv("PLAY_REVIEWER_TEST_PHONE", "")),
-			TestReviewerOTP:   strings.TrimSpace(getEnv("PLAY_REVIEWER_TEST_OTP", "")),
+			// App reviewer test account (optional). PLAY_* names remain as legacy fallback.
+			TestReviewerPhone: strings.TrimSpace(getEnvFirst("", "APP_REVIEWER_TEST_PHONE", "PLAY_REVIEWER_TEST_PHONE")),
+			TestReviewerOTP:   strings.TrimSpace(getEnvFirst("", "APP_REVIEWER_TEST_OTP", "PLAY_REVIEWER_TEST_OTP")),
 		},
 		NATS: NATSConfig{
 			Servers:          getEnvSlice("NATS_SERVERS", []string{"nats://localhost:4222"}),
@@ -428,6 +428,15 @@ func isLoopbackGigHost(host string) bool {
 func getEnv(key, defaultValue string) string {
 	if value, exists := os.LookupEnv(key); exists {
 		return value
+	}
+	return defaultValue
+}
+
+func getEnvFirst(defaultValue string, keys ...string) string {
+	for _, key := range keys {
+		if value, exists := os.LookupEnv(key); exists && strings.TrimSpace(value) != "" {
+			return value
+		}
 	}
 	return defaultValue
 }

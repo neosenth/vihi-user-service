@@ -69,6 +69,39 @@ func (h *UserHandler) setMediaTokenCookie(resp interface{ Header() http.Header }
 
 // User CRUD operations
 
+const minimumUserAgeYears = 18
+
+func dateOnlyUTC(t time.Time) time.Time {
+	utc := t.UTC()
+	return time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func adultCutoffDate(now time.Time) time.Time {
+	today := dateOnlyUTC(now)
+	cutoffYear := today.Year() - minimumUserAgeYears
+	cutoffDay := today.Day()
+	lastDayInCutoffMonth := time.Date(cutoffYear, today.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	if cutoffDay > lastDayInCutoffMonth {
+		cutoffDay = lastDayInCutoffMonth
+	}
+	return time.Date(cutoffYear, today.Month(), cutoffDay, 0, 0, 0, 0, time.UTC)
+}
+
+func parseAndValidateDateOfBirth(ctx context.Context, value string, now time.Time) (*time.Time, error) {
+	dob, err := time.Parse("2006-01-02", value)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid date_of_birth format", map[string]string{"date_of_birth": "must be YYYY-MM-DD"})
+	}
+	dob = dateOnlyUTC(dob)
+	if dob.After(dateOnlyUTC(now)) {
+		return nil, errutil.NewInvalidArgumentError(ctx, "date_of_birth cannot be in the future", map[string]string{"date_of_birth": "must not be in the future"})
+	}
+	if dob.After(adultCutoffDate(now)) {
+		return nil, errutil.NewInvalidArgumentError(ctx, "user must be at least 18 years old", map[string]string{"date_of_birth": "must be at least 18 years ago"})
+	}
+	return &dob, nil
+}
+
 // Register handles the registration of a new user in the system.
 // It takes user credentials and returns the created user profile.
 func (h *UserHandler) Register(ctx context.Context, req *connect.Request[userv1.RegisterRequest]) (*connect.Response[userv1.RegisterResponse], error) {
@@ -178,11 +211,11 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *connect.Request[userv
 		user.Gender = &genderVal
 	}
 	if req.Msg.DateOfBirth != nil {
-		dob, err := time.Parse("2006-01-02", *req.Msg.DateOfBirth)
+		dob, err := parseAndValidateDateOfBirth(ctx, *req.Msg.DateOfBirth, time.Now())
 		if err != nil {
-			return nil, errutil.NewInvalidArgumentError(ctx, "invalid date_of_birth format", map[string]string{"date_of_birth": "must be YYYY-MM-DD"})
+			return nil, err
 		}
-		user.DateOfBirth = &dob
+		user.DateOfBirth = dob
 	}
 	if req.Msg.Country != nil {
 		countryVal := *req.Msg.Country

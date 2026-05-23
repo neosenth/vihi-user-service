@@ -84,6 +84,57 @@ func TestUserHandler_GetMe_Success(t *testing.T) {
 	assert.Equal(t, userID.String(), resp.Msg.User.Id)
 }
 
+func TestUserHandler_UpdateUser_DateOfBirthAcceptsAdultDOB(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	ctx := context.Background()
+	userID := uuid.New()
+	u := &models.User{
+		ID: userID, Username: "adult", Email: strPtr("adult@example.com"),
+		Role: models.RoleUser, Verified: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	require.NoError(t, userRepo.Create(ctx, u))
+
+	dob := adultCutoffDate(time.Now()).Format("2006-01-02")
+	resp, err := h.UpdateUser(ctx, connect.NewRequest(&userv1.UpdateUserRequest{
+		Id:          userID.String(),
+		DateOfBirth: &dob,
+	}))
+
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, dob, resp.Msg.User.DateOfBirth)
+}
+
+func TestUserHandler_UpdateUser_DateOfBirthRejectsInvalidValues(t *testing.T) {
+	cases := map[string]string{
+		"invalid format": "05-23-2000",
+		"future date":    dateOnlyUTC(time.Now()).AddDate(0, 0, 1).Format("2006-01-02"),
+		"under 18":       adultCutoffDate(time.Now()).AddDate(0, 0, 1).Format("2006-01-02"),
+	}
+
+	for name, dob := range cases {
+		t.Run(name, func(t *testing.T) {
+			h, userRepo := mustNewUserHandlerWithFakes(t)
+			ctx := context.Background()
+			userID := uuid.New()
+			u := &models.User{
+				ID: userID, Username: "notadult", Email: strPtr("notadult@example.com"),
+				Role: models.RoleUser, Verified: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+			}
+			require.NoError(t, userRepo.Create(ctx, u))
+
+			resp, err := h.UpdateUser(ctx, connect.NewRequest(&userv1.UpdateUserRequest{
+				Id:          userID.String(),
+				DateOfBirth: &dob,
+			}))
+
+			require.Error(t, err)
+			assert.Nil(t, resp)
+			assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+		})
+	}
+}
+
 func TestUserHandler_GetUserByUsername_EmptyUsername(t *testing.T) {
 	h := mustNewUserHandler(t)
 	ctx := context.Background()

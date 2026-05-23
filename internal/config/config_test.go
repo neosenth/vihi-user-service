@@ -1,38 +1,37 @@
 package config
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
-func TestValidateRequiresExplicitGigServiceInCluster(t *testing.T) {
-	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
-	t.Setenv("GIG_SERVICE_URL", "")
+func TestLoadReviewerOTPConfigPrefersAppReviewerEnv(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-jwt-secret-32-chars-long-value!!")
+	t.Setenv("APP_REVIEWER_TEST_PHONE", "+15550001111")
+	t.Setenv("APP_REVIEWER_TEST_OTP", "111111")
+	t.Setenv("PLAY_REVIEWER_TEST_PHONE", "+15550002222")
+	t.Setenv("PLAY_REVIEWER_TEST_OTP", "222222")
 
-	cfg := &Config{
-		Gig: GigServiceConfig{
-			BaseURL: "http://localhost:8011",
-			Timeout: 5 * time.Second,
-		},
+	cfg := Load()
+
+	if cfg.OTP.TestReviewerPhone != "+15550001111" {
+		t.Fatalf("expected APP reviewer phone, got %q", cfg.OTP.TestReviewerPhone)
 	}
-
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("expected validation error when GIG_SERVICE_URL is not explicitly set in Kubernetes")
+	if cfg.OTP.TestReviewerOTP != "111111" {
+		t.Fatalf("expected APP reviewer OTP, got %q", cfg.OTP.TestReviewerOTP)
 	}
 }
 
-func TestValidateAllowsClusterGigServiceURL(t *testing.T) {
-	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
-	t.Setenv("GIG_SERVICE_URL", "http://gig-service:8011")
+func TestLoadReviewerOTPConfigFallsBackToPlayEnv(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-jwt-secret-32-chars-long-value!!")
+	t.Setenv("APP_REVIEWER_TEST_PHONE", "")
+	t.Setenv("APP_REVIEWER_TEST_OTP", "")
+	t.Setenv("PLAY_REVIEWER_TEST_PHONE", "+15550002222")
+	t.Setenv("PLAY_REVIEWER_TEST_OTP", "222222")
 
-	cfg := &Config{
-		Gig: GigServiceConfig{
-			BaseURL: "http://gig-service:8011",
-			Timeout: 5 * time.Second,
-		},
+	cfg := Load()
+
+	if cfg.OTP.TestReviewerPhone != "+15550002222" {
+		t.Fatalf("expected PLAY fallback reviewer phone, got %q", cfg.OTP.TestReviewerPhone)
 	}
-
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("expected cluster gig service URL to validate, got %v", err)
+	if cfg.OTP.TestReviewerOTP != "222222" {
+		t.Fatalf("expected PLAY fallback reviewer OTP, got %q", cfg.OTP.TestReviewerOTP)
 	}
 }

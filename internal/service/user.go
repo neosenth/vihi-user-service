@@ -852,7 +852,7 @@ func (s *UserService) SendPhoneLoginOTP(ctx context.Context, phone, androidSmsRe
 		return false, 0, errutil.NewInvalidArgumentError(ctx, "phone must be in E.164 format", map[string]string{"phone": "must start with +"})
 	}
 
-	// Play Reviewer: test phone branch (skip SMS, use fixed OTP)
+	// App reviewer: test phone branch (skip SMS, use fixed OTP)
 	if s.config.OTP.IsTestReviewerEnabled() && normalizePhone(phone) == normalizePhone(s.config.OTP.TestReviewerPhone) {
 		existingOTP, err := s.phoneOTPRepo.GetLatestByPhone(ctx, phone)
 		if err != nil && err != errutil.ErrNotFound {
