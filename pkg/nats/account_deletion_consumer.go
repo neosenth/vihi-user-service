@@ -3,6 +3,7 @@ package nats
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -24,6 +25,8 @@ type AccountDeletionConsumer struct {
 	nc  *nats.Conn
 	sub *nats.Subscription
 }
+
+const userEventsStream = "USER_CHAT_EVENTS"
 
 func StartAccountDeletionCleanupConsumer(
 	ctx context.Context,
@@ -56,25 +59,67 @@ func StartAccountDeletionCleanupConsumer(
 		return nil, fmt.Errorf("create JetStream context: %w", err)
 	}
 
-	sub, err := js.Subscribe(subject, func(msg *nats.Msg) {
-		if err := handleAccountDeletionMessage(ctx, msg, handler); err != nil {
-			log.Printf("account deletion cleanup event failed: %v", err)
-			_ = msg.Nak()
-			return
-		}
-		_ = msg.Ack()
-	}, nats.Durable(durable), nats.ManualAck(), nats.DeliverNew(), nats.AckWait(30*time.Second))
+	sub, err := js.PullSubscribe(subject, durable, nats.BindStream(userEventsStream), nats.ManualAck())
 	if err != nil {
 		nc.Close()
 		return nil, fmt.Errorf("subscribe to account deletion cleanup events: %w", err)
 	}
 
 	consumer := &AccountDeletionConsumer{nc: nc, sub: sub}
+	go consumer.run(ctx, handler)
 	go func() {
 		<-ctx.Done()
 		consumer.Close()
 	}()
 	return consumer, nil
+}
+
+func (c *AccountDeletionConsumer) run(ctx context.Context, handler AccountDeletionCleanupHandler) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		fetchCtx, cancel := context.WithTimeout(ctx, time.Second)
+		msgs, err := c.sub.Fetch(1, nats.Context(fetchCtx))
+		cancel()
+		if err != nil {
+			if errors.Is(err, nats.ErrTimeout) || strings.Contains(err.Error(), "timeout") {
+				continue
+			}
+			log.Printf("account deletion cleanup fetch failed: %v", err)
+			time.Sleep(time.Second)
+			continue
+		}
+		for _, msg := range msgs {
+			done := make(chan struct{})
+			go keepMessageInProgress(ctx, msg, done)
+			err := handleAccountDeletionMessage(ctx, msg, handler)
+			close(done)
+			if err != nil {
+				log.Printf("account deletion cleanup event failed: %v", err)
+				_ = msg.Nak()
+				continue
+			}
+			_ = msg.Ack()
+		}
+	}
+}
+
+func keepMessageInProgress(ctx context.Context, msg *nats.Msg, done <-chan struct{}) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-ticker.C:
+			_ = msg.InProgress()
+		}
+	}
 }
 
 func (c *AccountDeletionConsumer) Close() {
