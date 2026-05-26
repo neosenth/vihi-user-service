@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"vihi-user-service/internal/config"
+	"vihi-user-service/internal/models"
 	"vihi-user-service/internal/presence"
 	"vihi-user-service/internal/service"
 	"vihi-user-service/pkg/errutil"
@@ -193,6 +195,151 @@ func (h *InternalUserServiceHandler) SearchUsers(
 			HasNext:     page < totalPages,
 			HasPrevious: page > 1,
 		},
+	}), nil
+}
+
+func (h *InternalUserServiceHandler) VerifyPasswordForStaff(
+	ctx context.Context,
+	req *connect.Request[userv1.VerifyPasswordForStaffRequest],
+) (*connect.Response[userv1.VerifyPasswordForStaffResponse], error) {
+	user, failureReason, err := h.service.VerifyPasswordForStaff(ctx, req.Msg.GetEmail(), req.Msg.GetPassword())
+	if err != nil {
+		return connect.NewResponse(&userv1.VerifyPasswordForStaffResponse{
+			Success:       false,
+			FailureReason: failureReason,
+		}), nil
+	}
+	return connect.NewResponse(&userv1.VerifyPasswordForStaffResponse{
+		Success: true,
+		User:    toProtoInternalUser(user),
+	}), nil
+}
+
+func (h *InternalUserServiceHandler) ListUsersForStaff(
+	ctx context.Context,
+	req *connect.Request[userv1.ListUsersForStaffRequest],
+) (*connect.Response[userv1.ListUsersForStaffResponse], error) {
+	page, pageSize := h.internalPagination(req.Msg.GetPagination())
+	offset := int((page - 1) * pageSize)
+	role, err := roleFromProtoForStaff(req.Msg.GetRole(), true)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid role", nil)
+	}
+	var banned *bool
+	if req.Msg.Banned != nil {
+		v := req.Msg.GetBanned()
+		banned = &v
+	}
+	var deletionPending *bool
+	if req.Msg.DeletionPending != nil {
+		v := req.Msg.GetDeletionPending()
+		deletionPending = &v
+	}
+	users, total, err := h.service.ListUsersForStaff(ctx, req.Msg.GetQuery(), role, banned, deletionPending, int(pageSize), offset)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*userv1.InternalUser, len(users))
+	for i, user := range users {
+		out[i] = toProtoInternalUser(user)
+	}
+	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
+	return connect.NewResponse(&userv1.ListUsersForStaffResponse{
+		Users: out,
+		Pagination: &commonv1.PaginationResponse{
+			Page:        page,
+			PageSize:    pageSize,
+			TotalItems:  total,
+			TotalPages:  totalPages,
+			HasNext:     page < totalPages,
+			HasPrevious: page > 1,
+		},
+	}), nil
+}
+
+func (h *InternalUserServiceHandler) SetUserRole(
+	ctx context.Context,
+	req *connect.Request[userv1.SetUserRoleRequest],
+) (*connect.Response[userv1.SetUserRoleResponse], error) {
+	id, err := uuid.Parse(req.Msg.GetUserId())
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	role, err := roleFromProtoForStaff(req.Msg.GetNewRole(), false)
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid role", nil)
+	}
+	user, err := h.service.UpdateUserRole(ctx, id, role)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&userv1.SetUserRoleResponse{Success: true, User: toProtoInternalUser(user)}), nil
+}
+
+func (h *InternalUserServiceHandler) SetUserBanState(
+	ctx context.Context,
+	req *connect.Request[userv1.SetUserBanStateRequest],
+) (*connect.Response[userv1.SetUserBanStateResponse], error) {
+	id, err := uuid.Parse(req.Msg.GetUserId())
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	var user *models.User
+	if req.Msg.GetBanned() {
+		actorID, err := actorIDFromStaffContext(req.Msg.GetContext())
+		if err != nil {
+			return nil, err
+		}
+		var until *time.Time
+		if req.Msg.GetBanUntil() > 0 {
+			t := time.Unix(req.Msg.GetBanUntil(), 0)
+			until = &t
+		}
+		user, err = h.service.BanUser(ctx, id, actorID, req.Msg.GetReason(), until)
+	} else {
+		user, err = h.service.UnbanUser(ctx, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&userv1.SetUserBanStateResponse{Success: true, User: toProtoInternalUser(user)}), nil
+}
+
+func (h *InternalUserServiceHandler) RevokeUserSessionsForStaff(
+	ctx context.Context,
+	req *connect.Request[userv1.RevokeUserSessionsForStaffRequest],
+) (*connect.Response[userv1.RevokeUserSessionsForStaffResponse], error) {
+	id, err := uuid.Parse(req.Msg.GetUserId())
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	var currentSessionID *uuid.UUID
+	if req.Msg.GetCurrentSessionId() != "" {
+		parsed, err := uuid.Parse(req.Msg.GetCurrentSessionId())
+		if err != nil {
+			return nil, errutil.NewInvalidArgumentError(ctx, "invalid current session id format", nil)
+		}
+		currentSessionID = &parsed
+	}
+	count, err := h.service.RevokeAllSessions(ctx, id, req.Msg.GetExcludeCurrent(), currentSessionID)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&userv1.RevokeUserSessionsForStaffResponse{Success: true, RevokedCount: count}), nil
+}
+
+func (h *InternalUserServiceHandler) GetUserStatsForStaff(
+	ctx context.Context,
+	req *connect.Request[userv1.GetUserStatsForStaffRequest],
+) (*connect.Response[userv1.GetUserStatsForStaffResponse], error) {
+	totalUsers, newUsers24h, bannedUsers, err := h.service.StatsForStaff(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&userv1.GetUserStatsForStaffResponse{
+		TotalUsers:   totalUsers,
+		NewUsers_24H: newUsers24h,
+		BannedUsers:  bannedUsers,
 	}), nil
 }
 
@@ -437,4 +584,44 @@ func (h *InternalUserServiceHandler) BatchGetBlockStatuses(
 		})
 	}
 	return connect.NewResponse(&userv1.BatchGetBlockStatusesResponse{Entries: entries}), nil
+}
+
+func (h *InternalUserServiceHandler) internalPagination(p *commonv1.PaginationRequest) (int32, int32) {
+	page := int32(1)
+	pageSize := int32(h.config.Service.DefaultPageSize)
+	if p != nil {
+		if p.Page > 0 {
+			page = p.Page
+		}
+		if p.PageSize > 0 {
+			pageSize = p.PageSize
+		}
+	}
+	if pageSize > int32(h.config.Service.MaxPageSize) {
+		pageSize = int32(h.config.Service.MaxPageSize)
+	}
+	return page, pageSize
+}
+
+func roleFromProtoForStaff(role userv1.UserRole, allowUnspecified bool) (string, error) {
+	switch role {
+	case userv1.UserRole_USER_ROLE_UNSPECIFIED:
+		if allowUnspecified {
+			return "", nil
+		}
+	case userv1.UserRole_USER_ROLE_USER:
+		return models.RoleUser, nil
+	case userv1.UserRole_USER_ROLE_ADMIN:
+		return models.RoleAdmin, nil
+	case userv1.UserRole_USER_ROLE_SUPER_ADMIN:
+		return models.RoleSuperAdmin, nil
+	}
+	return "", errutil.ErrInvalidArgument
+}
+
+func actorIDFromStaffContext(ctx *userv1.StaffActorContext) (uuid.UUID, error) {
+	if ctx == nil || strings.TrimSpace(ctx.GetActorUserId()) == "" {
+		return uuid.Nil, errutil.ErrInvalidArgument
+	}
+	return uuid.Parse(ctx.GetActorUserId())
 }

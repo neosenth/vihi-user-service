@@ -357,15 +357,7 @@ func Load() *Config {
 		"/user.v1.UserService/RefreshToken":              true,
 	}
 
-	// Initialize Admin Endpoints (accessible via gateway with admin role)
-	cfg.Service.AdminEndpoints = map[string][]string{
-		"/user.v1.UserService/ListUsers":      {"admin", "super_admin"},
-		"/user.v1.UserService/DeleteUser":     {"admin", "super_admin"},
-		"/user.v1.UserService/GetUsersByRole": {"admin", "super_admin"},
-		"/user.v1.UserService/UpdateUserRole": {"super_admin"},
-		"/user.v1.UserService/BanUser":        {"admin", "super_admin"},
-		"/user.v1.UserService/UnbanUser":      {"admin", "super_admin"},
-	}
+	cfg.Service.AdminEndpoints = map[string][]string{}
 
 	// Initialize Internal Endpoints (service-to-service only, NOT accessible via gateway)
 	cfg.Service.InternalEndpoints = map[string]bool{
@@ -382,6 +374,12 @@ func Load() *Config {
 		"/user.v1.InternalUserService/GetPresenceEntries":          true, // Raw presence lookup for backend workflows
 		"/user.v1.InternalUserService/GetBlockStatus":              true, // Canonical block-policy lookup
 		"/user.v1.InternalUserService/BatchGetBlockStatuses":       true, // Batch block-policy lookup
+		"/user.v1.InternalUserService/VerifyPasswordForStaff":      true, // Admin-service staff password verification
+		"/user.v1.InternalUserService/ListUsersForStaff":           true, // Admin-service user management
+		"/user.v1.InternalUserService/SetUserRole":                 true, // Admin-service role management
+		"/user.v1.InternalUserService/SetUserBanState":             true, // Admin-service ban management
+		"/user.v1.InternalUserService/RevokeUserSessionsForStaff":  true, // Admin-service session revocation
+		"/user.v1.InternalUserService/GetUserStatsForStaff":        true, // Admin-service dashboard metrics
 	}
 
 	if err := cfg.Validate(); err != nil {

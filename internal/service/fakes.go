@@ -316,6 +316,67 @@ func (f *FakeUserRepo) SearchImproved(ctx context.Context, query string, limit, 
 	return f.Search(ctx, query, limit, offset)
 }
 
+func (f *FakeUserRepo) ListForStaff(ctx context.Context, query, role string, banned, deletionPending *bool, limit, offset int) ([]*models.User, int64, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var match []*models.User
+	query = strings.ToLower(strings.TrimSpace(query))
+	for _, u := range f.byID {
+		if role != "" && u.Role != role {
+			continue
+		}
+		if banned != nil && u.IsBanned != *banned {
+			continue
+		}
+		if deletionPending != nil && u.DeletionPending != *deletionPending {
+			continue
+		}
+		if query != "" {
+			haystack := strings.ToLower(u.Username)
+			if u.Email != nil {
+				haystack += " " + strings.ToLower(*u.Email)
+			}
+			if u.Phone != nil {
+				haystack += " " + strings.ToLower(*u.Phone)
+			}
+			if u.FirstName != nil {
+				haystack += " " + strings.ToLower(*u.FirstName)
+			}
+			if u.LastName != nil {
+				haystack += " " + strings.ToLower(*u.LastName)
+			}
+			if !strings.Contains(haystack, query) {
+				continue
+			}
+		}
+		match = append(match, cloneUser(u))
+	}
+	total := int64(len(match))
+	if offset >= len(match) {
+		return nil, total, nil
+	}
+	match = match[offset:]
+	if limit < len(match) {
+		match = match[:limit]
+	}
+	return match, total, nil
+}
+
+func (f *FakeUserRepo) StatsForStaff(ctx context.Context, since time.Time) (int64, int64, int64, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var newUsers, bannedUsers int64
+	for _, u := range f.byID {
+		if !u.CreatedAt.IsZero() && !u.CreatedAt.Before(since) {
+			newUsers++
+		}
+		if u.IsBanned {
+			bannedUsers++
+		}
+	}
+	return int64(len(f.byID)), newUsers, bannedUsers, nil
+}
+
 func (f *FakeUserRepo) ExistsEmail(ctx context.Context, email string) (bool, error) {
 	_, err := f.GetByEmail(ctx, email)
 	return err == nil, nil

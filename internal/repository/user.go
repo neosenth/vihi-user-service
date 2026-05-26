@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,8 @@ type UserRepository interface {
 	// New methods
 	Search(ctx context.Context, query string, limit, offset int) ([]*models.User, int64, error)
 	SearchImproved(ctx context.Context, query string, limit, offset int) ([]*models.User, int64, error) // Enhanced search with FTS and trigram
+	ListForStaff(ctx context.Context, query, role string, banned, deletionPending *bool, limit, offset int) ([]*models.User, int64, error)
+	StatsForStaff(ctx context.Context, since time.Time) (totalUsers, newUsers, bannedUsers int64, err error)
 	ExistsEmail(ctx context.Context, email string) (bool, error)
 	ExistsUsername(ctx context.Context, username string) (bool, error)
 	ExistsPhone(ctx context.Context, phone string) (bool, error)
@@ -102,7 +105,8 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       verified, is_banned, banned_until, ban_reason, banned_at, banned_by,
+		       deletion_pending, deletion_scheduled_at, deletion_requested_at,
 		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
@@ -113,12 +117,15 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
 	var deletionScheduledAt, deletionRequestedAt sql.NullTime
+	var bannedUntil, bannedAt sql.NullTime
+	var banReason, bannedBy sql.NullString
 	err := r.db.QueryRowContext(ctx, query, id).Scan(
 		&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-		&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+		&user.Verified, &user.IsBanned, &bannedUntil, &banReason, &bannedAt, &bannedBy,
+		&user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
 		&user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
@@ -129,6 +136,7 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 		return nil, err
 	}
 	assignNullableStrings(user, email, phone, passwordHash, avatarURL, bio, googleID, firstName, lastName, gender, country)
+	assignBanFields(user, bannedUntil, bannedAt, banReason, bannedBy)
 	if dateOfBirth.Valid {
 		user.DateOfBirth = &dateOfBirth.Time
 	}
@@ -178,12 +186,30 @@ func assignNullableStrings(user *models.User, email, phone, passwordHash, avatar
 	}
 }
 
+func assignBanFields(user *models.User, bannedUntil, bannedAt sql.NullTime, banReason sql.NullString, bannedBy sql.NullString) {
+	if bannedUntil.Valid {
+		user.BannedUntil = &bannedUntil.Time
+	}
+	if banReason.Valid {
+		user.BanReason = &banReason.String
+	}
+	if bannedAt.Valid {
+		user.BannedAt = &bannedAt.Time
+	}
+	if bannedBy.Valid {
+		if parsed, err := uuid.Parse(bannedBy.String); err == nil {
+			user.BannedBy = &parsed
+		}
+	}
+}
+
 func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.User, error) {
 	query := `
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       verified, is_banned, banned_until, ban_reason, banned_at, banned_by,
+		       deletion_pending, deletion_scheduled_at, deletion_requested_at,
 		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
@@ -194,12 +220,15 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
 	var deletionScheduledAt, deletionRequestedAt sql.NullTime
+	var bannedUntil, bannedAt sql.NullTime
+	var banReason, bannedBy sql.NullString
 	err := r.db.QueryRowContext(ctx, query, email).Scan(
 		&user.ID, &user.Username, &emailVal, &phone, &passwordHash, &user.Role,
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-		&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+		&user.Verified, &user.IsBanned, &bannedUntil, &banReason, &bannedAt, &bannedBy,
+		&user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
 		&user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
@@ -210,6 +239,7 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*models.
 		return nil, err
 	}
 	assignNullableStrings(user, emailVal, phone, passwordHash, avatarURL, bio, googleID, firstName, lastName, gender, country)
+	assignBanFields(user, bannedUntil, bannedAt, banReason, bannedBy)
 	if dateOfBirth.Valid {
 		user.DateOfBirth = &dateOfBirth.Time
 	}
@@ -230,7 +260,8 @@ func (r *userRepository) GetByUsername(ctx context.Context, username string) (*m
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       verified, is_banned, banned_until, ban_reason, banned_at, banned_by,
+		       deletion_pending, deletion_scheduled_at, deletion_requested_at,
 		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
@@ -241,12 +272,15 @@ func (r *userRepository) GetByUsername(ctx context.Context, username string) (*m
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
 	var deletionScheduledAt, deletionRequestedAt sql.NullTime
+	var bannedUntil, bannedAt sql.NullTime
+	var banReason, bannedBy sql.NullString
 	err := r.db.QueryRowContext(ctx, query, username).Scan(
 		&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-		&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+		&user.Verified, &user.IsBanned, &bannedUntil, &banReason, &bannedAt, &bannedBy,
+		&user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
 		&user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
@@ -257,6 +291,7 @@ func (r *userRepository) GetByUsername(ctx context.Context, username string) (*m
 		return nil, err
 	}
 	assignNullableStrings(user, email, phone, passwordHash, avatarURL, bio, googleID, firstName, lastName, gender, country)
+	assignBanFields(user, bannedUntil, bannedAt, banReason, bannedBy)
 	if dateOfBirth.Valid {
 		user.DateOfBirth = &dateOfBirth.Time
 	}
@@ -277,7 +312,8 @@ func (r *userRepository) GetByPhone(ctx context.Context, phone string) (*models.
 		SELECT id, username, email, phone, password_hash, role,
 		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
 		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       verified, is_banned, banned_until, ban_reason, banned_at, banned_by,
+		       deletion_pending, deletion_scheduled_at, deletion_requested_at,
 		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
@@ -288,12 +324,15 @@ func (r *userRepository) GetByPhone(ctx context.Context, phone string) (*models.
 	var firstName, lastName, gender, country sql.NullString
 	var dateOfBirth, lastUsernameChange sql.NullTime
 	var deletionScheduledAt, deletionRequestedAt sql.NullTime
+	var bannedUntil, bannedAt sql.NullTime
+	var banReason, bannedBy sql.NullString
 	err := r.db.QueryRowContext(ctx, query, phone).Scan(
 		&user.ID, &user.Username, &email, &phoneVal, &passwordHash, &user.Role,
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
 		&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
-		&user.Verified, &user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+		&user.Verified, &user.IsBanned, &bannedUntil, &banReason, &bannedAt, &bannedBy,
+		&user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
 		&user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
 	)
@@ -304,6 +343,7 @@ func (r *userRepository) GetByPhone(ctx context.Context, phone string) (*models.
 		return nil, err
 	}
 	assignNullableStrings(user, email, phoneVal, passwordHash, avatarURL, bio, googleID, firstName, lastName, gender, country)
+	assignBanFields(user, bannedUntil, bannedAt, banReason, bannedBy)
 	if dateOfBirth.Valid {
 		user.DateOfBirth = &dateOfBirth.Time
 	}
@@ -561,6 +601,113 @@ func (r *userRepository) Search(ctx context.Context, searchQuery string, limit, 
 		users = append(users, user)
 	}
 	return users, total, rows.Err()
+}
+
+func (r *userRepository) ListForStaff(ctx context.Context, searchQuery, role string, banned, deletionPending *bool, limit, offset int) ([]*models.User, int64, error) {
+	where := make([]string, 0, 4)
+	args := make([]any, 0, 6)
+	addArg := func(v any) string {
+		args = append(args, v)
+		return "$" + strconv.Itoa(len(args))
+	}
+
+	if strings.TrimSpace(searchQuery) != "" {
+		p := addArg("%" + strings.TrimSpace(searchQuery) + "%")
+		where = append(where, "(username ILIKE "+p+" OR email ILIKE "+p+" OR phone ILIKE "+p+" OR first_name ILIKE "+p+" OR last_name ILIKE "+p+")")
+	}
+	if strings.TrimSpace(role) != "" {
+		where = append(where, "role = "+addArg(role))
+	}
+	if banned != nil {
+		where = append(where, "is_banned = "+addArg(*banned))
+	}
+	if deletionPending != nil {
+		where = append(where, "deletion_pending = "+addArg(*deletionPending))
+	}
+
+	whereSQL := ""
+	if len(where) > 0 {
+		whereSQL = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	countQuery := "SELECT COUNT(*) FROM users" + whereSQL
+	var total int64
+	if err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	limitParam := addArg(limit)
+	offsetParam := addArg(offset)
+	query := `
+		SELECT id, username, email, phone, password_hash, role,
+		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
+		       auth_provider, google_id, last_username_change, username_change_count,
+		       verified, is_banned, banned_until, ban_reason, banned_at, banned_by,
+		       deletion_pending, deletion_scheduled_at, deletion_requested_at,
+		       follower_count, following_count,
+		       created_at, updated_at
+		FROM users` + whereSQL + `
+		ORDER BY created_at DESC
+		LIMIT ` + limitParam + ` OFFSET ` + offsetParam
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	users := make([]*models.User, 0, limit)
+	for rows.Next() {
+		user := &models.User{}
+		var email, phone, passwordHash, avatarURL, bio, googleID sql.NullString
+		var firstName, lastName, gender, country sql.NullString
+		var dateOfBirth, lastUsernameChange sql.NullTime
+		var deletionScheduledAt, deletionRequestedAt sql.NullTime
+		var bannedUntil, bannedAt sql.NullTime
+		var banReason, bannedBy sql.NullString
+		err := rows.Scan(
+			&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
+			&avatarURL, &bio,
+			&firstName, &lastName, &gender, &dateOfBirth, &country,
+			&user.AuthProvider, &googleID, &lastUsernameChange, &user.UsernameChangeCount,
+			&user.Verified, &user.IsBanned, &bannedUntil, &banReason, &bannedAt, &bannedBy,
+			&user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
+			&user.FollowerCount, &user.FollowingCount,
+			&user.CreatedAt, &user.UpdatedAt,
+		)
+		if err != nil {
+			return nil, 0, err
+		}
+		assignNullableStrings(user, email, phone, passwordHash, avatarURL, bio, googleID, firstName, lastName, gender, country)
+		assignBanFields(user, bannedUntil, bannedAt, banReason, bannedBy)
+		if dateOfBirth.Valid {
+			user.DateOfBirth = &dateOfBirth.Time
+		}
+		if lastUsernameChange.Valid {
+			user.LastUsernameChange = &lastUsernameChange.Time
+		}
+		if deletionScheduledAt.Valid {
+			user.DeletionScheduledAt = &deletionScheduledAt.Time
+		}
+		if deletionRequestedAt.Valid {
+			user.DeletionRequestedAt = &deletionRequestedAt.Time
+		}
+		users = append(users, user)
+	}
+	return users, total, rows.Err()
+}
+
+func (r *userRepository) StatsForStaff(ctx context.Context, since time.Time) (int64, int64, int64, error) {
+	var totalUsers, newUsers, bannedUsers int64
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&totalUsers); err != nil {
+		return 0, 0, 0, err
+	}
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE created_at >= $1`, since).Scan(&newUsers); err != nil {
+		return 0, 0, 0, err
+	}
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE is_banned = TRUE`).Scan(&bannedUsers); err != nil {
+		return 0, 0, 0, err
+	}
+	return totalUsers, newUsers, bannedUsers, nil
 }
 
 func (r *userRepository) ExistsEmail(ctx context.Context, email string) (bool, error) {

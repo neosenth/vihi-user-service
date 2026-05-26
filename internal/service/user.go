@@ -480,6 +480,25 @@ func (s *UserService) Authenticate(ctx context.Context, email, pwd string) (*mod
 	return user, accessToken, refreshToken, accessExpires, nil
 }
 
+// VerifyPasswordForStaff validates a staff password without creating a normal
+// app session. The admin-service owns staff MFA, sessions, and audit logging.
+func (s *UserService) VerifyPasswordForStaff(ctx context.Context, email, pwd string) (*models.User, string, error) {
+	user, err := s.userRepo.GetByEmail(ctx, email)
+	if err != nil {
+		return nil, "invalid_credentials", errutil.ErrUnauthenticated
+	}
+	if user.PasswordHash == nil || !password.Verify(pwd, *user.PasswordHash) {
+		return nil, "invalid_credentials", errutil.ErrUnauthenticated
+	}
+	if !user.Verified {
+		return nil, "account_not_verified", errutil.NewPermissionDeniedError(ctx, "account not verified", nil)
+	}
+	if err := s.checkUserBanned(ctx, user); err != nil {
+		return nil, "account_suspended", err
+	}
+	return user, "", nil
+}
+
 func (s *UserService) ValidateToken(ctx context.Context, token string) (uuid.UUID, string, string, time.Time, bool, *time.Time, error) {
 	claims, err := s.jwtManager.ValidateToken(token)
 	if err != nil {
@@ -2569,11 +2588,6 @@ func (s *UserService) UpdateUserRole(ctx context.Context, targetUserID uuid.UUID
 		return nil, errutil.ErrInvalidArgument
 	}
 
-	// Can't promote to super_admin via API
-	if newRole == models.RoleSuperAdmin {
-		return nil, errutil.ErrPermissionDenied
-	}
-
 	if err := s.userRepo.UpdateRole(ctx, targetUserID, newRole); err != nil {
 		return nil, err
 	}
@@ -2622,6 +2636,17 @@ func (s *UserService) GetUsersByRole(ctx context.Context, role string, limit, of
 		return nil, 0, errutil.ErrInvalidArgument
 	}
 	return s.userRepo.GetByRole(ctx, role, limit, offset)
+}
+
+func (s *UserService) ListUsersForStaff(ctx context.Context, query, role string, banned, deletionPending *bool, limit, offset int) ([]*models.User, int64, error) {
+	if role != "" && !models.IsValidRole(role) {
+		return nil, 0, errutil.ErrInvalidArgument
+	}
+	return s.userRepo.ListForStaff(ctx, query, role, banned, deletionPending, limit, offset)
+}
+
+func (s *UserService) StatsForStaff(ctx context.Context) (totalUsers, newUsers24h, bannedUsers int64, err error) {
+	return s.userRepo.StatsForStaff(ctx, time.Now().Add(-24*time.Hour))
 }
 
 // Account Management
