@@ -620,8 +620,15 @@ func roleFromProtoForStaff(role userv1.UserRole, allowUnspecified bool) (string,
 }
 
 func actorIDFromStaffContext(ctx *userv1.StaffActorContext) (uuid.UUID, error) {
-	if ctx == nil || strings.TrimSpace(ctx.GetActorUserId()) == "" {
+	if ctx == nil {
 		return uuid.Nil, errutil.ErrInvalidArgument
 	}
-	return uuid.Parse(ctx.GetActorUserId())
+	actorID := strings.TrimSpace(ctx.GetActorStaffId())
+	if actorID == "" {
+		actorID = strings.TrimSpace(ctx.GetActorUserId())
+	}
+	if actorID == "" {
+		return uuid.Nil, errutil.ErrInvalidArgument
+	}
+	return uuid.Parse(actorID)
 }
