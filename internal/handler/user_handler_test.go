@@ -520,7 +520,7 @@ func TestInternalUserServiceHandler_GetFeedDiscoverySettings_ReturnsDefaultsWhen
 	ih, _ := mustNewInternalUserHandlerWithDiscoveryService(t, &fakeFeedDiscoverySettingsService{
 		settings: discoverysettings.Settings{
 			ShowOnlyNearbyGigs: false,
-			GigRadiusKM:        50,
+			GigRadiusKM:        discoverysettings.DefaultGigRadiusKM,
 		},
 	})
 	ctx := context.Background()
@@ -533,14 +533,14 @@ func TestInternalUserServiceHandler_GetFeedDiscoverySettings_ReturnsDefaultsWhen
 	require.NotNil(t, resp)
 	require.NotNil(t, resp.Msg.Settings)
 	assert.False(t, resp.Msg.Settings.ShowOnlyNearbyGigs)
-	assert.Equal(t, int32(50), resp.Msg.Settings.GigRadiusKm)
+	assert.Equal(t, discoverysettings.DefaultGigRadiusKM, resp.Msg.Settings.GigRadiusKm)
 }
 
 func TestInternalUserServiceHandler_GetFeedDiscoverySettings_ReturnsPersistedSettings(t *testing.T) {
 	ih, _ := mustNewInternalUserHandlerWithDiscoveryService(t, &fakeFeedDiscoverySettingsService{
 		settings: discoverysettings.Settings{
 			ShowOnlyNearbyGigs: true,
-			GigRadiusKM:        125,
+			GigRadiusKM:        25,
 		},
 	})
 	ctx := context.Background()
@@ -553,7 +553,7 @@ func TestInternalUserServiceHandler_GetFeedDiscoverySettings_ReturnsPersistedSet
 	require.NotNil(t, resp)
 	require.NotNil(t, resp.Msg.Settings)
 	assert.True(t, resp.Msg.Settings.ShowOnlyNearbyGigs)
-	assert.Equal(t, int32(125), resp.Msg.Settings.GigRadiusKm)
+	assert.Equal(t, int32(25), resp.Msg.Settings.GigRadiusKm)
 }
 
 func mustNewUserHandler(t *testing.T) *UserHandler {

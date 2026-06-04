@@ -13,7 +13,7 @@ import (
 	"vihi-user-service/pkg/errutil"
 )
 
-const allowedGigRadiusKMMessage = "must be one of 25, 50, 75, 100, 125, 150, 175, 200"
+const allowedGigRadiusKMMessage = "must be one of 1, 5, 10, 15, 25, 50"
 
 func discoverySettingsServiceOrError(
 	ctx context.Context,

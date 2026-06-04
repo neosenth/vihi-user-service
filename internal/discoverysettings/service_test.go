@@ -93,6 +93,30 @@ func TestServiceGetReturnsDefaultsWhenMissing(t *testing.T) {
 	assert.Equal(t, DefaultGigRadiusKM, settings.GigRadiusKM)
 }
 
+func TestNormalizeGigRadiusKMUsesCurrentRadiusRange(t *testing.T) {
+	assert.Equal(t, int32(15), DefaultGigRadiusKM)
+	assert.Equal(t, []int32{1, 5, 10, 15, 25, 50}, AllowedGigRadiusKM())
+	assert.Equal(t, int32(15), NormalizeGigRadiusKM(0))
+	assert.Equal(t, int32(5), NormalizeGigRadiusKM(3))
+	assert.Equal(t, int32(50), NormalizeGigRadiusKM(125))
+}
+
+func TestServiceGetNormalizesLegacyRadius(t *testing.T) {
+	repo := newFakeRepository()
+	userID := uuid.New()
+	repo.settings[userID] = Settings{
+		ShowOnlyNearbyGigs: true,
+		GigRadiusKM:        125,
+		UpdatedAt:          time.Now().UTC(),
+	}
+	service := &Service{repo: repo}
+
+	settings, err := service.GetFeedDiscoverySettings(context.Background(), userID)
+	require.NoError(t, err)
+	assert.True(t, settings.ShowOnlyNearbyGigs)
+	assert.Equal(t, int32(50), settings.GigRadiusKM)
+}
+
 func TestServiceUpdateRejectsUnsupportedRadius(t *testing.T) {
 	repo := newFakeRepository()
 	service := &Service{repo: repo}
@@ -107,14 +131,14 @@ func TestServiceUpdatePublishesPersistedValues(t *testing.T) {
 	service := &Service{repo: repo, publisher: publisher}
 	userID := uuid.New()
 
-	settings, err := service.UpdateFeedDiscoverySettings(context.Background(), userID, true, 125)
+	settings, err := service.UpdateFeedDiscoverySettings(context.Background(), userID, true, 25)
 	require.NoError(t, err)
 	require.Len(t, publisher.events, 1)
 	assert.NotEmpty(t, publisher.events[0].eventID)
 	assert.Equal(t, userID.String(), publisher.events[0].aggregateKey)
 	assert.Equal(t, userID.String(), publisher.events[0].userID)
 	assert.True(t, publisher.events[0].showOnlyNearbyGigs)
-	assert.Equal(t, int32(125), publisher.events[0].gigRadiusKM)
+	assert.Equal(t, int32(25), publisher.events[0].gigRadiusKM)
 	assert.WithinDuration(t, settings.UpdatedAt, publisher.events[0].updatedAt, time.Second)
 }
 
@@ -124,9 +148,9 @@ func TestServiceUpdateSucceedsWhenPublishFails(t *testing.T) {
 	service := &Service{repo: repo, publisher: publisher}
 	userID := uuid.New()
 
-	settings, err := service.UpdateFeedDiscoverySettings(context.Background(), userID, false, 75)
+	settings, err := service.UpdateFeedDiscoverySettings(context.Background(), userID, false, 50)
 	require.NoError(t, err)
-	assert.Equal(t, int32(75), settings.GigRadiusKM)
+	assert.Equal(t, int32(50), settings.GigRadiusKM)
 	assert.False(t, settings.ShowOnlyNearbyGigs)
 	require.Len(t, publisher.events, 1)
 }

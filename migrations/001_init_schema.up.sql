@@ -262,7 +262,7 @@ CREATE INDEX IF NOT EXISTS idx_user_presence_state_last_active_at
 CREATE TABLE IF NOT EXISTS user_discovery_settings (
     user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     show_only_nearby_gigs BOOLEAN NOT NULL DEFAULT FALSE,
-    gig_radius_km INTEGER NOT NULL DEFAULT 50,
+    gig_radius_km INTEGER NOT NULL DEFAULT 15,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

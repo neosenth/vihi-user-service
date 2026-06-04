@@ -51,7 +51,7 @@ func TestUserHandler_GetFeedDiscoverySettings_UsesAuthContext(t *testing.T) {
 	h := mustNewUserHandlerWithDiscoveryService(t, &fakeFeedDiscoverySettingsService{
 		settings: discoverysettings.Settings{
 			ShowOnlyNearbyGigs: true,
-			GigRadiusKM:        125,
+			GigRadiusKM:        25,
 		},
 	})
 	ctx := middleware.SetUserContext(context.Background(), uuid.New().String(), models.RoleUser)
@@ -60,7 +60,7 @@ func TestUserHandler_GetFeedDiscoverySettings_UsesAuthContext(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.True(t, resp.Msg.Settings.ShowOnlyNearbyGigs)
-	assert.Equal(t, int32(125), resp.Msg.Settings.GigRadiusKm)
+	assert.Equal(t, int32(25), resp.Msg.Settings.GigRadiusKm)
 }
 
 func TestUserHandler_GetFeedDiscoverySettings_RequiresAuth(t *testing.T) {
@@ -106,13 +106,13 @@ func TestUserHandler_UpdateFeedDiscoverySettings_ReturnsUpdatedSettings(t *testi
 	resp, err := h.UpdateFeedDiscoverySettings(ctx, connect.NewRequest(&userv1.UpdateFeedDiscoverySettingsRequest{
 		Settings: &userv1.FeedDiscoverySettings{
 			ShowOnlyNearbyGigs: true,
-			GigRadiusKm:        175,
+			GigRadiusKm:        50,
 		},
 	}))
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.True(t, resp.Msg.Settings.ShowOnlyNearbyGigs)
-	assert.Equal(t, int32(175), resp.Msg.Settings.GigRadiusKm)
+	assert.Equal(t, int32(50), resp.Msg.Settings.GigRadiusKm)
 }
 
 func mustNewUserHandlerWithDiscoveryService(

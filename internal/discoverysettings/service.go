@@ -41,6 +41,7 @@ func (s *Service) GetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID
 		log.Printf("[discovery-settings] get_failed user=%s err=%v", userID, err)
 		return Settings{}, err
 	}
+	settings = NormalizeSettings(settings)
 	log.Printf(
 		"[discovery-settings] get user=%s nearby_only=%t radius_km=%d",
 		userID,
