@@ -31,6 +31,7 @@ type UserHandler struct {
 	discoverySettingsService feedDiscoverySettingsService
 	gigClient                profileShareSummaryClient
 	config                   *config.Config
+	appPolicy                *service.AppUpdatePolicyService
 }
 
 // NewUserHandler creates a new instance of UserHandler with the provided service and configuration.
@@ -40,6 +41,7 @@ func NewUserHandler(
 	discoverySettingsService feedDiscoverySettingsService,
 	gigClient profileShareSummaryClient,
 	cfg *config.Config,
+	appPolicy *service.AppUpdatePolicyService,
 ) *UserHandler {
 	return &UserHandler{
 		service:                  service,
@@ -47,7 +49,18 @@ func NewUserHandler(
 		discoverySettingsService: discoverySettingsService,
 		gigClient:                gigClient,
 		config:                   cfg,
+		appPolicy:                appPolicy,
 	}
+}
+
+// GetAppConfig returns the server-authoritative app update directive for the
+// caller's platform + build. PUBLIC endpoint (callable before login).
+func (h *UserHandler) GetAppConfig(ctx context.Context, req *connect.Request[userv1.GetAppConfigRequest]) (*connect.Response[userv1.GetAppConfigResponse], error) {
+	resp, err := h.appPolicy.ResolveAppConfig(ctx, req.Msg.GetPlatform(), req.Msg.GetBuildNumber())
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	return connect.NewResponse(resp), nil
 }
 
 type feedDiscoverySettingsService interface {

@@ -27,6 +27,7 @@ type InternalUserServiceHandler struct {
 	discoverySettingsService feedDiscoverySettingsService
 	gigClient                profileShareSummaryClient
 	config                   *config.Config
+	appPolicy                *service.AppUpdatePolicyService
 }
 
 // NewInternalUserServiceHandler creates a new internal user service handler.
@@ -36,6 +37,7 @@ func NewInternalUserServiceHandler(
 	discoverySettingsService feedDiscoverySettingsService,
 	gigClient profileShareSummaryClient,
 	cfg *config.Config,
+	appPolicy *service.AppUpdatePolicyService,
 ) *InternalUserServiceHandler {
 	return &InternalUserServiceHandler{
 		service:                  svc,
@@ -43,6 +45,72 @@ func NewInternalUserServiceHandler(
 		discoverySettingsService: discoverySettingsService,
 		gigClient:                gigClient,
 		config:                   cfg,
+		appPolicy:                appPolicy,
+	}
+}
+
+// GetAppUpdatePolicies returns all per-platform app update policies (admin-service).
+func (h *InternalUserServiceHandler) GetAppUpdatePolicies(ctx context.Context, req *connect.Request[userv1.GetAppUpdatePoliciesRequest]) (*connect.Response[userv1.GetAppUpdatePoliciesResponse], error) {
+	policies, err := h.appPolicy.List(ctx)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	out := make([]*userv1.AppUpdatePolicy, 0, len(policies))
+	for _, p := range policies {
+		out = append(out, appUpdatePolicyToProto(p))
+	}
+	return connect.NewResponse(&userv1.GetAppUpdatePoliciesResponse{Policies: out}), nil
+}
+
+// UpsertAppUpdatePolicy creates/updates one platform's policy (admin-service).
+func (h *InternalUserServiceHandler) UpsertAppUpdatePolicy(ctx context.Context, req *connect.Request[userv1.UpsertAppUpdatePolicyRequest]) (*connect.Response[userv1.UpsertAppUpdatePolicyResponse], error) {
+	in := req.Msg.GetPolicy()
+	platform := strings.ToLower(strings.TrimSpace(in.GetPlatform()))
+	if platform != "ios" && platform != "android" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "platform must be ios or android", nil)
+	}
+	var updatedBy string
+	if c := req.Msg.GetContext(); c != nil {
+		updatedBy = c.GetActorEmail()
+	}
+	saved, err := h.appPolicy.Upsert(ctx, &models.AppUpdatePolicy{
+		Platform:                      platform,
+		MinBuild:                      in.GetMinBuild(),
+		LatestBuild:                   in.GetLatestBuild(),
+		LatestVersionLabel:            in.GetLatestVersionLabel(),
+		StoreURL:                      in.GetStoreUrl(),
+		Message:                       in.GetMessage(),
+		ForceUpdate:                   in.GetForceUpdate(),
+		ShorebirdEnabled:              in.GetShorebirdEnabled(),
+		BlockShorebirdWhenStoreUpdate: in.GetBlockShorebirdWhenStoreUpdate(),
+		PatchBetaRolloutPercent:       in.GetPatchBetaRolloutPercent(),
+		CheckIntervalMinutes:          in.GetCheckIntervalMinutes(),
+		UpdatedBy:                     updatedBy,
+	})
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	return connect.NewResponse(&userv1.UpsertAppUpdatePolicyResponse{Policy: appUpdatePolicyToProto(saved)}), nil
+}
+
+func appUpdatePolicyToProto(p *models.AppUpdatePolicy) *userv1.AppUpdatePolicy {
+	if p == nil {
+		return nil
+	}
+	return &userv1.AppUpdatePolicy{
+		Platform:                      p.Platform,
+		MinBuild:                      p.MinBuild,
+		LatestBuild:                   p.LatestBuild,
+		LatestVersionLabel:            p.LatestVersionLabel,
+		StoreUrl:                      p.StoreURL,
+		Message:                       p.Message,
+		ForceUpdate:                   p.ForceUpdate,
+		ShorebirdEnabled:              p.ShorebirdEnabled,
+		BlockShorebirdWhenStoreUpdate: p.BlockShorebirdWhenStoreUpdate,
+		PatchBetaRolloutPercent:       p.PatchBetaRolloutPercent,
+		CheckIntervalMinutes:          p.CheckIntervalMinutes,
+		UpdatedAt:                     p.UpdatedAt.Unix(),
+		UpdatedBy:                     p.UpdatedBy,
 	}
 }
 

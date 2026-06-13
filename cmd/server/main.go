@@ -128,6 +128,7 @@ func main() {
 	phoneOTPRepo := repository.NewPhoneOTPRepository(db)
 	blockRepo := repository.NewBlockRepository(db)
 	supportTicketRepo := repository.NewSupportTicketRepository(db)
+	appPolicyService := service.NewAppUpdatePolicyService(repository.NewAppUpdatePolicyRepository(db))
 	supportUploadCache := repository.NewSupportUploadSessionCache(redisClient, cfg.Redis.KeyPrefix)
 	presenceRepo := presence.NewRepository(db)
 	discoverySettingsRepo := discoverysettings.NewRepository(db)
@@ -246,12 +247,12 @@ func main() {
 
 	// Create Connect Handler
 	path, userH := userv1connect.NewUserServiceHandler(
-		handler.NewUserHandler(userService, presenceService, discoverySettingsService, gigClient, cfg),
+		handler.NewUserHandler(userService, presenceService, discoverySettingsService, gigClient, cfg, appPolicyService),
 		connect.WithInterceptors(interceptors...),
 	)
 
 	// Create Internal User Service Handler (service-to-service only)
-	internalUserHandler := handler.NewInternalUserServiceHandler(userService, presenceService, discoverySettingsService, gigClient, cfg)
+	internalUserHandler := handler.NewInternalUserServiceHandler(userService, presenceService, discoverySettingsService, gigClient, cfg, appPolicyService)
 	internalPath, internalH := userv1connect.NewInternalUserServiceHandler(
 		internalUserHandler,
 		connect.WithInterceptors(interceptors...),

@@ -122,5 +122,5 @@ func mustNewUserHandlerWithDiscoveryService(
 	t.Helper()
 	cfg := service.DefaultTestConfig()
 	svc, _ := mustNewUserServiceForHandlerWithFakes(t, cfg)
-	return NewUserHandler(svc, nil, discoveryService, fakeProfileShareSummaryClient{}, cfg)
+	return NewUserHandler(svc, nil, discoveryService, fakeProfileShareSummaryClient{}, cfg, nil)
 }

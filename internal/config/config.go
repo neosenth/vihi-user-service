@@ -355,6 +355,7 @@ func Load() *Config {
 		"/user.v1.UserService/GetUserByUsername":         true,
 		"/user.v1.UserService/GetProfileSharePreview":    true,
 		"/user.v1.UserService/RefreshToken":              true,
+		"/user.v1.UserService/GetAppConfig":              true, // App update policy (public, pre-login)
 	}
 
 	cfg.Service.AdminEndpoints = map[string][]string{}
@@ -380,6 +381,8 @@ func Load() *Config {
 		"/user.v1.InternalUserService/SetUserBanState":             true, // Admin-service ban management
 		"/user.v1.InternalUserService/RevokeUserSessionsForStaff":  true, // Admin-service session revocation
 		"/user.v1.InternalUserService/GetUserStatsForStaff":        true, // Admin-service dashboard metrics
+		"/user.v1.InternalUserService/GetAppUpdatePolicies":        true, // Admin-service app update policy read
+		"/user.v1.InternalUserService/UpsertAppUpdatePolicy":       true, // Admin-service app update policy write
 	}
 
 	if err := cfg.Validate(); err != nil {
