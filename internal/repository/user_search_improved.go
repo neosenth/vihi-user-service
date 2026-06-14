@@ -50,6 +50,7 @@ func (r *userRepository) SearchImproved(ctx context.Context, searchQuery string,
 			OR username ILIKE $2
 			OR first_name ILIKE $2
 			OR last_name ILIKE $2
+			OR bio ILIKE $2
 			OR similarity(username, $3) > $4
 			OR similarity(COALESCE(first_name, ''), $3) > $4
 			OR similarity(COALESCE(last_name, ''), $3) > $4
@@ -79,6 +80,7 @@ func (r *userRepository) SearchImproved(ctx context.Context, searchQuery string,
 			OR username ILIKE $2
 			OR first_name ILIKE $2
 			OR last_name ILIKE $2
+			OR bio ILIKE $2
 			OR similarity(username, $3) > $4
 			OR similarity(COALESCE(first_name, ''), $3) > $4
 			OR similarity(COALESCE(last_name, ''), $3) > $4
@@ -97,6 +99,12 @@ func (r *userRepository) SearchImproved(ctx context.Context, searchQuery string,
 				COALESCE(last_name, '') || ' ' ||
 				COALESCE(bio, '')
 			), to_tsquery('english', $1)) ELSE 0 END DESC NULLS LAST,
+			-- Name/handle matches rank above bio-only mentions.
+			CASE
+				WHEN username ILIKE $2 OR first_name ILIKE $2 OR last_name ILIKE $2 THEN 0
+				WHEN bio ILIKE $2 THEN 1
+				ELSE 2
+			END,
 			CASE WHEN username ILIKE $2 THEN 0 ELSE 1 END,
 			username
 		LIMIT $5 OFFSET $6

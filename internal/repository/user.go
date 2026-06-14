@@ -539,7 +539,7 @@ func (r *userRepository) Search(ctx context.Context, searchQuery string, limit, 
 
 	countQuery := `
 		SELECT COUNT(*) FROM users 
-		WHERE username ILIKE $1 OR first_name ILIKE $1 OR last_name ILIKE $1
+		WHERE username ILIKE $1 OR first_name ILIKE $1 OR last_name ILIKE $1 OR bio ILIKE $1
 	`
 	var total int64
 	if err := r.db.QueryRowContext(ctx, countQuery, searchPattern).Scan(&total); err != nil {
@@ -554,7 +554,7 @@ func (r *userRepository) Search(ctx context.Context, searchQuery string, limit, 
 		       follower_count, following_count,
 		       created_at, updated_at
 		FROM users
-		WHERE username ILIKE $1 OR first_name ILIKE $1 OR last_name ILIKE $1
+		WHERE username ILIKE $1 OR first_name ILIKE $1 OR last_name ILIKE $1 OR bio ILIKE $1
 		ORDER BY 
 			CASE WHEN username ILIKE $1 THEN 0 ELSE 1 END,
 			username
