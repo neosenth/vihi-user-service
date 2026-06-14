@@ -10,6 +10,21 @@ import (
 	"vihi-user-service/internal/repository"
 )
 
+// Server-side constants for the delivery/cosmetic knobs that used to be
+// admin-configurable. They're no longer stored per-platform; the client gets
+// these fixed values so its behavior is unchanged:
+//   - Shorebird patches stay enabled and keep flowing (managed in Shorebird's
+//     own console, not here).
+//   - A full store update still takes precedence over a patch.
+//   - StoreUrl is empty: iOS self-discovers via the App Store lookup, Android
+//     deep-links by package name.
+const (
+	defaultShorebirdEnabled      = true
+	defaultBlockShorebirdOnStore = true
+	defaultCheckIntervalMinutes  = 15
+	defaultPolicyVersion         = "v1"
+)
+
 // AppUpdatePolicyService owns the server-authoritative app update policy.
 type AppUpdatePolicyService struct {
 	repo repository.AppUpdatePolicyRepository
@@ -28,10 +43,7 @@ func (s *AppUpdatePolicyService) ResolveAppConfig(ctx context.Context, platform 
 		return nil, err
 	}
 	if p == nil {
-		return &userv1.GetAppConfigResponse{
-			UpdateState:   userv1.AppUpdateState_APP_UPDATE_STATE_NONE,
-			PolicyVersion: "v1",
-		}, nil
+		return appConfigResponse(userv1.AppUpdateState_APP_UPDATE_STATE_NONE), nil
 	}
 
 	state := userv1.AppUpdateState_APP_UPDATE_STATE_NONE
@@ -42,17 +54,19 @@ func (s *AppUpdatePolicyService) ResolveAppConfig(ctx context.Context, platform 
 		state = userv1.AppUpdateState_APP_UPDATE_STATE_OPTIONAL
 	}
 
+	return appConfigResponse(state), nil
+}
+
+// appConfigResponse builds the public response: the computed directive plus the
+// fixed delivery/cosmetic defaults (no longer admin-configurable).
+func appConfigResponse(state userv1.AppUpdateState) *userv1.GetAppConfigResponse {
 	return &userv1.GetAppConfigResponse{
 		UpdateState:                   state,
-		StoreUrl:                      p.StoreURL,
-		Message:                       p.Message,
-		LatestVersionLabel:            p.LatestVersionLabel,
-		CheckIntervalMinutes:          p.CheckIntervalMinutes,
-		ShorebirdEnabled:              p.ShorebirdEnabled,
-		BlockShorebirdWhenStoreUpdate: p.BlockShorebirdWhenStoreUpdate,
-		PatchBetaRolloutPercent:       p.PatchBetaRolloutPercent,
-		PolicyVersion:                 "v1",
-	}, nil
+		ShorebirdEnabled:              defaultShorebirdEnabled,
+		BlockShorebirdWhenStoreUpdate: defaultBlockShorebirdOnStore,
+		CheckIntervalMinutes:          defaultCheckIntervalMinutes,
+		PolicyVersion:                 defaultPolicyVersion,
+	}
 }
 
 func (s *AppUpdatePolicyService) List(ctx context.Context) ([]*models.AppUpdatePolicy, error) {

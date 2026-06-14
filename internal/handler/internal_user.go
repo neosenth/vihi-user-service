@@ -74,18 +74,11 @@ func (h *InternalUserServiceHandler) UpsertAppUpdatePolicy(ctx context.Context, 
 		updatedBy = c.GetActorEmail()
 	}
 	saved, err := h.appPolicy.Upsert(ctx, &models.AppUpdatePolicy{
-		Platform:                      platform,
-		MinBuild:                      in.GetMinBuild(),
-		LatestBuild:                   in.GetLatestBuild(),
-		LatestVersionLabel:            in.GetLatestVersionLabel(),
-		StoreURL:                      in.GetStoreUrl(),
-		Message:                       in.GetMessage(),
-		ForceUpdate:                   in.GetForceUpdate(),
-		ShorebirdEnabled:              in.GetShorebirdEnabled(),
-		BlockShorebirdWhenStoreUpdate: in.GetBlockShorebirdWhenStoreUpdate(),
-		PatchBetaRolloutPercent:       in.GetPatchBetaRolloutPercent(),
-		CheckIntervalMinutes:          in.GetCheckIntervalMinutes(),
-		UpdatedBy:                     updatedBy,
+		Platform:    platform,
+		MinBuild:    in.GetMinBuild(),
+		LatestBuild: in.GetLatestBuild(),
+		ForceUpdate: in.GetForceUpdate(),
+		UpdatedBy:   updatedBy,
 	})
 	if err != nil {
 		return nil, errutil.NewConnectError(ctx, err)
@@ -98,19 +91,12 @@ func appUpdatePolicyToProto(p *models.AppUpdatePolicy) *userv1.AppUpdatePolicy {
 		return nil
 	}
 	return &userv1.AppUpdatePolicy{
-		Platform:                      p.Platform,
-		MinBuild:                      p.MinBuild,
-		LatestBuild:                   p.LatestBuild,
-		LatestVersionLabel:            p.LatestVersionLabel,
-		StoreUrl:                      p.StoreURL,
-		Message:                       p.Message,
-		ForceUpdate:                   p.ForceUpdate,
-		ShorebirdEnabled:              p.ShorebirdEnabled,
-		BlockShorebirdWhenStoreUpdate: p.BlockShorebirdWhenStoreUpdate,
-		PatchBetaRolloutPercent:       p.PatchBetaRolloutPercent,
-		CheckIntervalMinutes:          p.CheckIntervalMinutes,
-		UpdatedAt:                     p.UpdatedAt.Unix(),
-		UpdatedBy:                     p.UpdatedBy,
+		Platform:    p.Platform,
+		MinBuild:    p.MinBuild,
+		LatestBuild: p.LatestBuild,
+		ForceUpdate: p.ForceUpdate,
+		UpdatedAt:   p.UpdatedAt.Unix(),
+		UpdatedBy:   p.UpdatedBy,
 	}
 }
 
