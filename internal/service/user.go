@@ -94,6 +94,11 @@ type UserService struct {
 
 	supportTicketRepo  repository.SupportTicketRepository
 	supportUploadCache repository.SupportUploadSessionCache
+
+	providerProfileRepo repository.ProviderProfileRepository
+	servicePackageRepo  repository.ServicePackageRepository
+	savedProviderRepo   repository.SavedProviderRepository
+	clientAddressRepo   repository.ClientAddressRepository
 }
 
 const (
@@ -145,6 +150,21 @@ func (s *UserService) SetPresenceHooks(hooks PresenceHooks) {
 func (s *UserService) SetSupportTicketDependencies(repo repository.SupportTicketRepository, cache repository.SupportUploadSessionCache) {
 	s.supportTicketRepo = repo
 	s.supportUploadCache = cache
+}
+
+// SetProviderAccountDependencies wires the provider + client-account repositories
+// (celebrations pivot). Kept as a setter so existing NewUserService callers and
+// tests don't need to change.
+func (s *UserService) SetProviderAccountDependencies(
+	providerProfileRepo repository.ProviderProfileRepository,
+	servicePackageRepo repository.ServicePackageRepository,
+	savedProviderRepo repository.SavedProviderRepository,
+	clientAddressRepo repository.ClientAddressRepository,
+) {
+	s.providerProfileRepo = providerProfileRepo
+	s.servicePackageRepo = servicePackageRepo
+	s.savedProviderRepo = savedProviderRepo
+	s.clientAddressRepo = clientAddressRepo
 }
 
 // User CRUD operations
@@ -2760,6 +2780,9 @@ func (s *UserService) processDueAccountDeletionJob(ctx context.Context, job *mod
 		return err
 	}
 	if err := s.userRepo.PurgeUserLocalData(ctx, job.UserID); err != nil {
+		return err
+	}
+	if err := s.purgeProviderAccountData(ctx, job.UserID); err != nil {
 		return err
 	}
 	if err := s.userRepo.MarkDeletionTaskCompleted(ctx, job.ID, accountDeletionUserTaskName); err != nil {

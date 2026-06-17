@@ -180,8 +180,11 @@ func (h *UserHandler) GetUser(ctx context.Context, req *connect.Request[userv1.G
 		isFollowing, _ = h.service.IsFollowing(ctx, *requesterID, id)
 	}
 
+	protoUser := toPublicUserWithFollowing(user, isFollowing)
+	populatePublicUserProviderProfile(ctx, h.service, user, protoUser)
+
 	return connect.NewResponse(&userv1.GetUserResponse{
-		User: toPublicUserWithFollowing(user, isFollowing),
+		User: protoUser,
 	}), nil
 }
 
@@ -240,8 +243,11 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *connect.Request[userv
 		return nil, err
 	}
 
+	protoUser := toProtoUserSelf(updatedUser)
+	populateUserProviderProfile(ctx, h.service, updatedUser, protoUser)
+
 	return connect.NewResponse(&userv1.UpdateUserResponse{
-		User: toProtoUserSelf(updatedUser),
+		User: protoUser,
 	}), nil
 }
 
@@ -1188,38 +1194,34 @@ func toUserSummary(u *models.User) *userv1.UserSummary {
 }
 
 // enrichPublicUsersWithFollowing converts users to PublicUser slice with is_following set from the authenticated viewer.
+// It also batch-populates the provider-storefront facet (is_provider + provider_profile).
 func (h *UserHandler) enrichPublicUsersWithFollowing(ctx context.Context, users []*models.User) []*userv1.PublicUser {
 	if len(users) == 0 {
 		return nil
 	}
-	requesterIDStr := middleware.GetUserIDFromContext(ctx)
-	if requesterIDStr == "" {
-		protoUsers := make([]*userv1.PublicUser, len(users))
-		for i, u := range users {
-			protoUsers[i] = toPublicUserWithFollowing(u, false)
-		}
-		return protoUsers
-	}
-	requesterID, err := uuid.Parse(requesterIDStr)
-	if err != nil {
-		protoUsers := make([]*userv1.PublicUser, len(users))
-		for i, u := range users {
-			protoUsers[i] = toPublicUserWithFollowing(u, false)
-		}
-		return protoUsers
-	}
-	ids := make([]uuid.UUID, 0, len(users))
-	for _, u := range users {
-		if u.ID != requesterID {
-			ids = append(ids, u.ID)
+
+	var followingMap map[uuid.UUID]bool
+	if requesterIDStr := middleware.GetUserIDFromContext(ctx); requesterIDStr != "" {
+		if requesterID, err := uuid.Parse(requesterIDStr); err == nil {
+			ids := make([]uuid.UUID, 0, len(users))
+			for _, u := range users {
+				if u.ID != requesterID {
+					ids = append(ids, u.ID)
+				}
+			}
+			followingMap, _ = h.service.IsFollowingBatch(ctx, requesterID, ids)
 		}
 	}
-	followingMap, _ := h.service.IsFollowingBatch(ctx, requesterID, ids)
+
 	protoUsers := make([]*userv1.PublicUser, len(users))
 	for i, u := range users {
-		isFollowing := followingMap[u.ID]
+		isFollowing := false
+		if followingMap != nil {
+			isFollowing = followingMap[u.ID]
+		}
 		protoUsers[i] = toPublicUserWithFollowing(u, isFollowing)
 	}
+	populatePublicUserProviderProfiles(ctx, h.service, users, protoUsers)
 	return protoUsers
 }
 
@@ -1339,8 +1341,11 @@ func (h *UserHandler) GetMe(ctx context.Context, req *connect.Request[userv1.Get
 		return nil, err
 	}
 
+	protoUser := toProtoUserSelf(user)
+	populateUserProviderProfile(ctx, h.service, user, protoUser)
+
 	resp := connect.NewResponse(&userv1.GetMeResponse{
-		User: toProtoUserSelf(user),
+		User: protoUser,
 	})
 	h.setMediaTokenCookie(resp)
 	return resp, nil
@@ -1371,8 +1376,11 @@ func (h *UserHandler) GetUserByUsername(ctx context.Context, req *connect.Reques
 		isFollowing, _ = h.service.IsFollowing(ctx, *requesterID, user.ID)
 	}
 
+	protoUser := toPublicUserWithFollowing(user, isFollowing)
+	populatePublicUserProviderProfile(ctx, h.service, user, protoUser)
+
 	return connect.NewResponse(&userv1.GetUserByUsernameResponse{
-		User: toPublicUserWithFollowing(user, isFollowing),
+		User: protoUser,
 	}), nil
 }
 
@@ -1526,6 +1534,7 @@ func (h *UserHandler) SearchUsers(ctx context.Context, req *connect.Request[user
 	for i, u := range users {
 		protoUsers[i] = toPublicUser(u)
 	}
+	populatePublicUserProviderProfiles(ctx, h.service, users, protoUsers)
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
 
@@ -1713,6 +1722,7 @@ func (h *UserHandler) GetBlockedUsers(ctx context.Context, req *connect.Request[
 	for i, u := range users {
 		protoUsers[i] = toPublicUser(u)
 	}
+	populatePublicUserProviderProfiles(ctx, h.service, users, protoUsers)
 
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
 

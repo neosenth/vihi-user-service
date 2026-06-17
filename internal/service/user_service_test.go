@@ -621,6 +621,10 @@ func mustNewUserService(t *testing.T) *UserService {
 		jwtManager, &MockGoogleOAuth{}, &MockPublisher{}, s3Client, nil, cfg,
 	)
 	svc.SetSupportTicketDependencies(NewFakeSupportTicketRepo(), NewFakeSupportUploadSessionCache())
+	svc.SetProviderAccountDependencies(
+		NewFakeProviderProfileRepo(), NewFakeServicePackageRepo(),
+		NewFakeSavedProviderRepo(), NewFakeClientAddressRepo(),
+	)
 	return svc
 }
 
@@ -641,6 +645,10 @@ func mustNewUserServiceWithPublisher(t *testing.T, publisher Publisher) (*UserSe
 		jwtManager, &MockGoogleOAuth{}, publisher, s3Client, nil, cfg,
 	)
 	svc.SetSupportTicketDependencies(NewFakeSupportTicketRepo(), NewFakeSupportUploadSessionCache())
+	svc.SetProviderAccountDependencies(
+		NewFakeProviderProfileRepo(), NewFakeServicePackageRepo(),
+		NewFakeSavedProviderRepo(), NewFakeClientAddressRepo(),
+	)
 	return svc, userRepo
 }
 

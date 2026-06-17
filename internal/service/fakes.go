@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1496,5 +1497,311 @@ func (f *FakeSupportUploadSessionCache) DeleteConfirmedAttachment(ctx context.Co
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.confirmedAttachments, mediaURL)
+	return nil
+}
+
+// FakeProviderProfileRepo is an in-memory ProviderProfileRepository for tests.
+type FakeProviderProfileRepo struct {
+	mu       sync.RWMutex
+	profiles map[uuid.UUID]*models.ProviderProfile
+}
+
+func NewFakeProviderProfileRepo() *FakeProviderProfileRepo {
+	return &FakeProviderProfileRepo{profiles: make(map[uuid.UUID]*models.ProviderProfile)}
+}
+
+func cloneProviderProfile(p *models.ProviderProfile) *models.ProviderProfile {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.CategoryIDs = append([]string(nil), p.CategoryIDs...)
+	return &cp
+}
+
+func (f *FakeProviderProfileRepo) Upsert(ctx context.Context, profile *models.ProviderProfile) (*models.ProviderProfile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := time.Now()
+	stored := cloneProviderProfile(profile)
+	if existing, ok := f.profiles[profile.UserID]; ok {
+		stored.CreatedAt = existing.CreatedAt
+	} else {
+		stored.CreatedAt = now
+	}
+	stored.UpdatedAt = now
+	f.profiles[profile.UserID] = stored
+	return cloneProviderProfile(stored), nil
+}
+
+func (f *FakeProviderProfileRepo) GetByUserID(ctx context.Context, userID uuid.UUID) (*models.ProviderProfile, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	p, ok := f.profiles[userID]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	return cloneProviderProfile(p), nil
+}
+
+func (f *FakeProviderProfileRepo) GetByUserIDs(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]*models.ProviderProfile, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	result := make(map[uuid.UUID]*models.ProviderProfile, len(userIDs))
+	for _, id := range userIDs {
+		if p, ok := f.profiles[id]; ok {
+			result[id] = cloneProviderProfile(p)
+		}
+	}
+	return result, nil
+}
+
+func (f *FakeProviderProfileRepo) DeleteByUserID(ctx context.Context, userID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.profiles, userID)
+	return nil
+}
+
+// FakeServicePackageRepo is an in-memory ServicePackageRepository for tests.
+type FakeServicePackageRepo struct {
+	mu       sync.RWMutex
+	packages map[uuid.UUID]*models.ServicePackage
+}
+
+func NewFakeServicePackageRepo() *FakeServicePackageRepo {
+	return &FakeServicePackageRepo{packages: make(map[uuid.UUID]*models.ServicePackage)}
+}
+
+func cloneServicePackage(p *models.ServicePackage) *models.ServicePackage {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
+func (f *FakeServicePackageRepo) Upsert(ctx context.Context, pkg *models.ServicePackage) (*models.ServicePackage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := time.Now()
+	stored := cloneServicePackage(pkg)
+	if existing, ok := f.packages[pkg.ID]; ok {
+		if existing.ProviderID != pkg.ProviderID {
+			return nil, errutil.ErrNotFound
+		}
+		stored.CreatedAt = existing.CreatedAt
+	} else {
+		stored.CreatedAt = now
+	}
+	stored.UpdatedAt = now
+	f.packages[pkg.ID] = stored
+	return cloneServicePackage(stored), nil
+}
+
+func (f *FakeServicePackageRepo) ListByProvider(ctx context.Context, providerID uuid.UUID) ([]*models.ServicePackage, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var out []*models.ServicePackage
+	for _, p := range f.packages {
+		if p.ProviderID == providerID {
+			out = append(out, cloneServicePackage(p))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+func (f *FakeServicePackageRepo) Delete(ctx context.Context, providerID, packageID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.packages[packageID]
+	if !ok || p.ProviderID != providerID {
+		return errutil.ErrNotFound
+	}
+	delete(f.packages, packageID)
+	return nil
+}
+
+func (f *FakeServicePackageRepo) DeleteByProvider(ctx context.Context, providerID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, p := range f.packages {
+		if p.ProviderID == providerID {
+			delete(f.packages, id)
+		}
+	}
+	return nil
+}
+
+// FakeSavedProviderRepo is an in-memory SavedProviderRepository for tests.
+type FakeSavedProviderRepo struct {
+	mu    sync.RWMutex
+	saved []*models.SavedProvider
+}
+
+func NewFakeSavedProviderRepo() *FakeSavedProviderRepo {
+	return &FakeSavedProviderRepo{}
+}
+
+func (f *FakeSavedProviderRepo) Save(ctx context.Context, userID, providerID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.saved {
+		if s.UserID == userID && s.ProviderID == providerID {
+			return nil
+		}
+	}
+	f.saved = append(f.saved, &models.SavedProvider{
+		UserID:     userID,
+		ProviderID: providerID,
+		CreatedAt:  time.Now(),
+	})
+	return nil
+}
+
+func (f *FakeSavedProviderRepo) Unsave(ctx context.Context, userID, providerID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, s := range f.saved {
+		if s.UserID == userID && s.ProviderID == providerID {
+			f.saved = append(f.saved[:i], f.saved[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+
+func (f *FakeSavedProviderRepo) List(ctx context.Context, userID uuid.UUID, limit, offset int) ([]*models.SavedProvider, error) {
+	f.mu.RLock()
+	var all []*models.SavedProvider
+	for _, s := range f.saved {
+		if s.UserID == userID {
+			cp := *s
+			all = append(all, &cp)
+		}
+	}
+	f.mu.RUnlock()
+	sort.Slice(all, func(i, j int) bool {
+		return all[i].CreatedAt.After(all[j].CreatedAt)
+	})
+	if offset >= len(all) {
+		return nil, nil
+	}
+	all = all[offset:]
+	if limit > 0 && limit < len(all) {
+		all = all[:limit]
+	}
+	return all, nil
+}
+
+func (f *FakeSavedProviderRepo) Count(ctx context.Context, userID uuid.UUID) (int64, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var n int64
+	for _, s := range f.saved {
+		if s.UserID == userID {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *FakeSavedProviderRepo) DeleteAllForUser(ctx context.Context, userID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var kept []*models.SavedProvider
+	for _, s := range f.saved {
+		if s.UserID == userID || s.ProviderID == userID {
+			continue
+		}
+		kept = append(kept, s)
+	}
+	f.saved = kept
+	return nil
+}
+
+// FakeClientAddressRepo is an in-memory ClientAddressRepository for tests.
+type FakeClientAddressRepo struct {
+	mu        sync.RWMutex
+	addresses map[uuid.UUID]*models.ClientAddress
+}
+
+func NewFakeClientAddressRepo() *FakeClientAddressRepo {
+	return &FakeClientAddressRepo{addresses: make(map[uuid.UUID]*models.ClientAddress)}
+}
+
+func cloneClientAddress(a *models.ClientAddress) *models.ClientAddress {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	return &cp
+}
+
+func (f *FakeClientAddressRepo) Upsert(ctx context.Context, address *models.ClientAddress) (*models.ClientAddress, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := time.Now()
+	stored := cloneClientAddress(address)
+	if existing, ok := f.addresses[address.ID]; ok {
+		if existing.UserID != address.UserID {
+			return nil, errutil.ErrNotFound
+		}
+		stored.CreatedAt = existing.CreatedAt
+	} else {
+		stored.CreatedAt = now
+	}
+	stored.UpdatedAt = now
+	if stored.IsDefault {
+		for _, other := range f.addresses {
+			if other.UserID == stored.UserID && other.ID != stored.ID {
+				other.IsDefault = false
+			}
+		}
+	}
+	f.addresses[address.ID] = stored
+	return cloneClientAddress(stored), nil
+}
+
+func (f *FakeClientAddressRepo) ListByUser(ctx context.Context, userID uuid.UUID) ([]*models.ClientAddress, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var out []*models.ClientAddress
+	for _, a := range f.addresses {
+		if a.UserID == userID {
+			out = append(out, cloneClientAddress(a))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsDefault != out[j].IsDefault {
+			return out[i].IsDefault
+		}
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+func (f *FakeClientAddressRepo) Delete(ctx context.Context, userID, addressID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, ok := f.addresses[addressID]
+	if !ok || a.UserID != userID {
+		return errutil.ErrNotFound
+	}
+	delete(f.addresses, addressID)
+	return nil
+}
+
+func (f *FakeClientAddressRepo) DeleteByUser(ctx context.Context, userID uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, a := range f.addresses {
+		if a.UserID == userID {
+			delete(f.addresses, id)
+		}
+	}
 	return nil
 }

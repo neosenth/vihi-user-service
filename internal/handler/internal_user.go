@@ -148,8 +148,11 @@ func (h *InternalUserServiceHandler) GetUser(
 		return nil, err
 	}
 
+	protoUser := toProtoInternalUser(user)
+	populateInternalUserProviderProfile(ctx, h.service, user, protoUser)
+
 	return connect.NewResponse(&userv1.InternalGetUserResponse{
-		User: toProtoInternalUser(user),
+		User: protoUser,
 	}), nil
 }
 
@@ -163,6 +166,7 @@ func (h *InternalUserServiceHandler) GetUsersBatch(
 		return connect.NewResponse(&userv1.InternalGetUsersBatchResponse{Users: nil}), nil
 	}
 	users := make([]*userv1.InternalUser, 0, len(req.Msg.Ids))
+	loaded := make([]*models.User, 0, len(req.Msg.Ids))
 	for _, idStr := range req.Msg.Ids {
 		if idStr == "" {
 			continue
@@ -176,7 +180,9 @@ func (h *InternalUserServiceHandler) GetUsersBatch(
 			continue
 		}
 		users = append(users, toProtoInternalUser(user))
+		loaded = append(loaded, user)
 	}
+	populateInternalUserProviderProfiles(ctx, h.service, loaded, users)
 	return connect.NewResponse(&userv1.InternalGetUsersBatchResponse{Users: users}), nil
 }
 
@@ -192,8 +198,10 @@ func (h *InternalUserServiceHandler) GetUserByUsername(
 	if err != nil {
 		return nil, err
 	}
+	protoUser := toPublicUser(user)
+	populatePublicUserProviderProfile(ctx, h.service, user, protoUser)
 	return connect.NewResponse(&userv1.GetUserByUsernameResponse{
-		User: toPublicUser(user),
+		User: protoUser,
 	}), nil
 }
 
@@ -238,6 +246,7 @@ func (h *InternalUserServiceHandler) SearchUsers(
 	for i, u := range users {
 		protoUsers[i] = toPublicUser(u)
 	}
+	populatePublicUserProviderProfiles(ctx, h.service, users, protoUsers)
 	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
 	return connect.NewResponse(&userv1.SearchUsersResponse{
 		Users: protoUsers,

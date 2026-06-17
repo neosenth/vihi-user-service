@@ -604,6 +604,10 @@ func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*s
 		jwtManager, &service.MockGoogleOAuth{}, &service.MockPublisher{}, s3Client, nil, cfg,
 	)
 	svc.SetSupportTicketDependencies(service.NewFakeSupportTicketRepo(), service.NewFakeSupportUploadSessionCache())
+	svc.SetProviderAccountDependencies(
+		service.NewFakeProviderProfileRepo(), service.NewFakeServicePackageRepo(),
+		service.NewFakeSavedProviderRepo(), service.NewFakeClientAddressRepo(),
+	)
 	return svc, userRepo
 }
 

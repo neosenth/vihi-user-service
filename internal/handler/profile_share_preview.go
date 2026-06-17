@@ -59,7 +59,7 @@ func buildProfileSharePreview(
 		}
 	}
 
-	return &userv1.GetProfileSharePreviewResponse{
+	resp := &userv1.GetProfileSharePreviewResponse{
 		UserId:        user.ID.String(),
 		Username:      user.Username,
 		DisplayName:   notificationActorDisplayName(user),
@@ -69,7 +69,20 @@ func buildProfileSharePreview(
 		AvgRating:     ratingSummary.GetAvgRating(),
 		TotalRatings:  ratingSummary.GetTotalRatings(),
 		GigsCount:     gigSummary.GetGigsCount(),
-	}, nil
+	}
+
+	// Populate the shareable storefront preview when the previewed user is a provider.
+	if profile, profErr := svc.GetProviderProfile(ctx, user.ID); profErr == nil && profile != nil {
+		packages := svc.ListProviderServicePackages(ctx, user.ID)
+		storefront := toProtoProviderStorefrontPreview(user, profile, packages)
+		if storefront != nil {
+			storefront.AvgRating = ratingSummary.GetAvgRating()
+			storefront.TotalReviews = int32(ratingSummary.GetTotalRatings())
+		}
+		resp.Storefront = storefront
+	}
+
+	return resp, nil
 }
 
 func loadProfileShareUser(

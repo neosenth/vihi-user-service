@@ -130,6 +130,10 @@ func main() {
 	supportTicketRepo := repository.NewSupportTicketRepository(db)
 	appPolicyService := service.NewAppUpdatePolicyService(repository.NewAppUpdatePolicyRepository(db))
 	supportUploadCache := repository.NewSupportUploadSessionCache(redisClient, cfg.Redis.KeyPrefix)
+	providerProfileRepo := repository.NewProviderProfileRepository(db)
+	servicePackageRepo := repository.NewServicePackageRepository(db)
+	savedProviderRepo := repository.NewSavedProviderRepository(db)
+	clientAddressRepo := repository.NewClientAddressRepository(db)
 	presenceRepo := presence.NewRepository(db)
 	discoverySettingsRepo := discoverysettings.NewRepository(db)
 	presenceHub := presence.NewHub()
@@ -217,6 +221,7 @@ func main() {
 	)
 	userService.SetPresenceHooks(presenceService)
 	userService.SetSupportTicketDependencies(supportTicketRepo, supportUploadCache)
+	userService.SetProviderAccountDependencies(providerProfileRepo, servicePackageRepo, savedProviderRepo, clientAddressRepo)
 
 	serviceCtx, serviceCancel := context.WithCancel(context.Background())
 	defer serviceCancel()

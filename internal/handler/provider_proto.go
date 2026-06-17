@@ -1,0 +1,250 @@
+package handler
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+
+	"vihi-user-service/internal/models"
+	"vihi-user-service/internal/service"
+
+	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
+)
+
+// buildProviderProfileInput converts proto request fields into the service input.
+func buildProviderProfileInput(categoryIDs []string, area *userv1.ServiceArea, headline, bioLong string) service.ProviderProfileInput {
+	input := service.ProviderProfileInput{
+		CategoryIDs: append([]string(nil), categoryIDs...),
+		Headline:    headline,
+		BioLong:     bioLong,
+	}
+	if area != nil {
+		input.ServiceArea = &service.ServiceAreaInput{
+			City:      area.GetCity(),
+			CenterLat: area.GetCenterLat(),
+			CenterLng: area.GetCenterLng(),
+			RadiusKm:  area.GetRadiusKm(),
+		}
+	}
+	return input
+}
+
+// providerStatusToProto maps the DB status string to the proto enum.
+func providerStatusToProto(status string) userv1.ProviderStatus {
+	switch status {
+	case models.ProviderStatusNone:
+		return userv1.ProviderStatus_PROVIDER_STATUS_NONE
+	case models.ProviderStatusOnboarding:
+		return userv1.ProviderStatus_PROVIDER_STATUS_ONBOARDING
+	case models.ProviderStatusLive:
+		return userv1.ProviderStatus_PROVIDER_STATUS_LIVE
+	case models.ProviderStatusSuspended:
+		return userv1.ProviderStatus_PROVIDER_STATUS_SUSPENDED
+	default:
+		return userv1.ProviderStatus_PROVIDER_STATUS_UNSPECIFIED
+	}
+}
+
+func toProtoServiceArea(p *models.ProviderProfile) *userv1.ServiceArea {
+	if p == nil || !p.HasServiceArea() {
+		return nil
+	}
+	area := &userv1.ServiceArea{}
+	if p.ServiceAreaCity != nil {
+		area.City = *p.ServiceAreaCity
+	}
+	if p.ServiceAreaCenterLat != nil {
+		area.CenterLat = *p.ServiceAreaCenterLat
+	}
+	if p.ServiceAreaCenterLng != nil {
+		area.CenterLng = *p.ServiceAreaCenterLng
+	}
+	if p.ServiceAreaRadiusKm != nil {
+		area.RadiusKm = *p.ServiceAreaRadiusKm
+	}
+	return area
+}
+
+// toProtoProviderProfile converts an internal provider profile to its proto form.
+func toProtoProviderProfile(p *models.ProviderProfile) *userv1.ProviderProfile {
+	if p == nil {
+		return nil
+	}
+	return &userv1.ProviderProfile{
+		Status:                 providerStatusToProto(p.Status),
+		CategoryIds:            append([]string(nil), p.CategoryIDs...),
+		ServiceArea:            toProtoServiceArea(p),
+		Headline:               p.Headline,
+		BioLong:                p.BioLong,
+		PayoutReady:            p.PayoutReady,
+		CompletedBookingsCount: p.CompletedBookingsCount,
+	}
+}
+
+// toProtoServicePackage converts an internal service package to its proto form.
+func toProtoServicePackage(p *models.ServicePackage) *userv1.ServicePackage {
+	if p == nil {
+		return nil
+	}
+	return &userv1.ServicePackage{
+		Id:          p.ID.String(),
+		ProviderId:  p.ProviderID.String(),
+		CategoryId:  p.CategoryID,
+		Title:       p.Title,
+		Description: p.Description,
+		PriceMinor:  p.PriceMinor,
+		Currency:    p.Currency,
+		Duration:    p.Duration,
+		Active:      p.Active,
+	}
+}
+
+// toProtoClientAddress converts an internal client address to its proto form.
+func toProtoClientAddress(a *models.ClientAddress) *userv1.ClientAddress {
+	if a == nil {
+		return nil
+	}
+	addr := &userv1.ClientAddress{
+		Id:        a.ID.String(),
+		Label:     a.Label,
+		Line1:     a.Line1,
+		Area:      a.Area,
+		City:      a.City,
+		IsDefault: a.IsDefault,
+	}
+	if a.Lat != nil {
+		addr.Lat = *a.Lat
+	}
+	if a.Lng != nil {
+		addr.Lng = *a.Lng
+	}
+	return addr
+}
+
+// toProtoProviderStorefrontPreview builds the shareable storefront preview for a
+// provider. startingPriceMinor/currency are derived from the cheapest active
+// package, when available.
+func toProtoProviderStorefrontPreview(
+	user *models.User,
+	profile *models.ProviderProfile,
+	packages []*models.ServicePackage,
+) *userv1.ProviderStorefrontPreview {
+	if user == nil || profile == nil {
+		return nil
+	}
+	preview := &userv1.ProviderStorefrontPreview{
+		UserId:      user.ID.String(),
+		DisplayName: notificationActorDisplayName(user),
+		AvatarUrl:   getStringValue(user.AvatarURL),
+		Headline:    profile.Headline,
+		CategoryIds: append([]string(nil), profile.CategoryIDs...),
+	}
+	for _, pkg := range packages {
+		if pkg == nil || !pkg.Active {
+			continue
+		}
+		if preview.Currency == "" || pkg.PriceMinor < preview.StartingPriceMinor {
+			preview.StartingPriceMinor = pkg.PriceMinor
+			preview.Currency = pkg.Currency
+		}
+	}
+	return preview
+}
+
+// populateUserProviderProfile sets is_provider + provider_profile on a User proto
+// (best-effort; never errors). Used for self/single-user reads.
+func populateUserProviderProfile(ctx context.Context, svc *service.UserService, user *models.User, proto *userv1.User) {
+	if user == nil || proto == nil {
+		return
+	}
+	profile, err := svc.GetProviderProfile(ctx, user.ID)
+	if err != nil || profile == nil {
+		return
+	}
+	proto.IsProvider = true
+	proto.ProviderProfile = toProtoProviderProfile(profile)
+}
+
+// populateInternalUserProviderProfile sets is_provider + provider_profile on an
+// InternalUser proto (best-effort; never errors).
+func populateInternalUserProviderProfile(ctx context.Context, svc *service.UserService, user *models.User, proto *userv1.InternalUser) {
+	if user == nil || proto == nil {
+		return
+	}
+	profile, err := svc.GetProviderProfile(ctx, user.ID)
+	if err != nil || profile == nil {
+		return
+	}
+	proto.IsProvider = true
+	proto.ProviderProfile = toProtoProviderProfile(profile)
+}
+
+// populatePublicUserProviderProfile sets is_provider + provider_profile on a
+// single PublicUser proto (best-effort; never errors).
+func populatePublicUserProviderProfile(ctx context.Context, svc *service.UserService, user *models.User, proto *userv1.PublicUser) {
+	if user == nil || proto == nil {
+		return
+	}
+	profile, err := svc.GetProviderProfile(ctx, user.ID)
+	if err != nil || profile == nil {
+		return
+	}
+	proto.IsProvider = true
+	proto.ProviderProfile = toProtoProviderProfile(profile)
+}
+
+// populatePublicUserProviderProfiles batch-populates is_provider +
+// provider_profile across a slice of PublicUser protos (avoids N+1). users and
+// protos must be index-aligned.
+func populatePublicUserProviderProfiles(ctx context.Context, svc *service.UserService, users []*models.User, protos []*userv1.PublicUser) {
+	if len(users) == 0 || len(protos) == 0 {
+		return
+	}
+	ids := make([]uuid.UUID, 0, len(users))
+	for _, u := range users {
+		if u != nil {
+			ids = append(ids, u.ID)
+		}
+	}
+	profiles := svc.GetProviderProfiles(ctx, ids)
+	if len(profiles) == 0 {
+		return
+	}
+	for i, u := range users {
+		if u == nil || i >= len(protos) || protos[i] == nil {
+			continue
+		}
+		if profile, ok := profiles[u.ID]; ok && profile != nil {
+			protos[i].IsProvider = true
+			protos[i].ProviderProfile = toProtoProviderProfile(profile)
+		}
+	}
+}
+
+// populateInternalUserProviderProfiles batch-populates is_provider +
+// provider_profile across a slice of InternalUser protos. users and protos must
+// be index-aligned.
+func populateInternalUserProviderProfiles(ctx context.Context, svc *service.UserService, users []*models.User, protos []*userv1.InternalUser) {
+	if len(users) == 0 || len(protos) == 0 {
+		return
+	}
+	ids := make([]uuid.UUID, 0, len(users))
+	for _, u := range users {
+		if u != nil {
+			ids = append(ids, u.ID)
+		}
+	}
+	profiles := svc.GetProviderProfiles(ctx, ids)
+	if len(profiles) == 0 {
+		return
+	}
+	for i, u := range users {
+		if u == nil || i >= len(protos) || protos[i] == nil {
+			continue
+		}
+		if profile, ok := profiles[u.ID]; ok && profile != nil {
+			protos[i].IsProvider = true
+			protos[i].ProviderProfile = toProtoProviderProfile(profile)
+		}
+	}
+}
