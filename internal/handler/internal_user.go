@@ -696,6 +696,41 @@ func (h *InternalUserServiceHandler) ListProvidersForService(
 	}), nil
 }
 
+// CheckBookingAddress resolves a client's saved address and reports whether it
+// is serviceable, so booking-service can snapshot the address + enforce
+// serviceability server-side on CreateBooking (service-to-service).
+func (h *InternalUserServiceHandler) CheckBookingAddress(
+	ctx context.Context,
+	req *connect.Request[userv1.CheckBookingAddressRequest],
+) (*connect.Response[userv1.CheckBookingAddressResponse], error) {
+	userID, err := uuid.Parse(strings.TrimSpace(req.Msg.GetUserId()))
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	addressID, err := uuid.Parse(strings.TrimSpace(req.Msg.GetAddressId()))
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid address id format", map[string]string{"addressId": "must be a valid UUID"})
+	}
+	addr, result, err := h.service.CheckBookingAddress(ctx, userID, addressID)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	resp := &userv1.CheckBookingAddressResponse{
+		Address:  toProtoClientAddress(addr),
+		Serviced: result.Serviced,
+		City:     result.City,
+		AreaId:   result.AreaID,
+	}
+	if !result.Serviced {
+		if result.City != "" {
+			resp.Message = "We're not in " + result.City + " yet"
+		} else {
+			resp.Message = "We're not in your area yet"
+		}
+	}
+	return connect.NewResponse(resp), nil
+}
+
 // GetProviderStorefront returns a provider's public profile + active service
 // packages for the storefront (service-to-service).
 func (h *InternalUserServiceHandler) GetProviderStorefront(

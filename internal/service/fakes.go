@@ -166,6 +166,18 @@ func (f *FakeUserRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.User,
 	return cloneUser(u), nil
 }
 
+func (f *FakeUserRepo) GetByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*models.User, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	out := make(map[uuid.UUID]*models.User, len(ids))
+	for _, id := range ids {
+		if u, ok := f.byID[id]; ok {
+			out[id] = cloneUser(u)
+		}
+	}
+	return out, nil
+}
+
 func (f *FakeUserRepo) GetByEmail(ctx context.Context, email string) (*models.User, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -1859,6 +1871,16 @@ func (f *FakeClientAddressRepo) ListByUser(ctx context.Context, userID uuid.UUID
 		return out[i].CreatedAt.After(out[j].CreatedAt)
 	})
 	return out, nil
+}
+
+func (f *FakeClientAddressRepo) GetByIDForUser(ctx context.Context, userID, addressID uuid.UUID) (*models.ClientAddress, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	a, ok := f.addresses[addressID]
+	if !ok || a.UserID != userID {
+		return nil, nil
+	}
+	return cloneClientAddress(a), nil
 }
 
 func (f *FakeClientAddressRepo) Delete(ctx context.Context, userID, addressID uuid.UUID) error {

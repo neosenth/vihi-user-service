@@ -57,6 +57,7 @@ type SavedProviderRepository interface {
 type ClientAddressRepository interface {
 	Upsert(ctx context.Context, address *models.ClientAddress) (*models.ClientAddress, error)
 	ListByUser(ctx context.Context, userID uuid.UUID) ([]*models.ClientAddress, error)
+	GetByIDForUser(ctx context.Context, userID, addressID uuid.UUID) (*models.ClientAddress, error)
 	Delete(ctx context.Context, userID, addressID uuid.UUID) error
 	DeleteByUser(ctx context.Context, userID uuid.UUID) error
 }
@@ -490,6 +491,21 @@ func (r *clientAddressRepository) ListByUser(ctx context.Context, userID uuid.UU
 		addresses = append(addresses, address)
 	}
 	return addresses, rows.Err()
+}
+
+func (r *clientAddressRepository) GetByIDForUser(ctx context.Context, userID, addressID uuid.UUID) (*models.ClientAddress, error) {
+	query := `SELECT ` + clientAddressColumns + `
+		FROM client_addresses
+		WHERE id = $1 AND user_id = $2`
+	row := r.db.QueryRowContext(ctx, query, addressID, userID)
+	addr, err := scanClientAddress(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return addr, nil
 }
 
 func (r *clientAddressRepository) Delete(ctx context.Context, userID, addressID uuid.UUID) error {

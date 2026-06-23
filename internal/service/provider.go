@@ -269,6 +269,31 @@ func (s *UserService) CheckServiceability(ctx context.Context, lat, lng float64)
 	return &ServiceabilityResult{Serviced: false, City: nearestCity}, nil
 }
 
+// CheckBookingAddress resolves a client's saved address and reports whether it
+// falls in a served area, so booking-service can snapshot the address AND enforce
+// serviceability server-side on CreateBooking. Addresses without coords cannot be
+// verified and are allowed (fail-open, matching the client-side gate).
+func (s *UserService) CheckBookingAddress(ctx context.Context, userID, addressID uuid.UUID) (*models.ClientAddress, *ServiceabilityResult, error) {
+	if s.clientAddressRepo == nil {
+		return nil, nil, errutil.NewInternalError(ctx, "address storage is not configured")
+	}
+	addr, err := s.clientAddressRepo.GetByIDForUser(ctx, userID, addressID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if addr == nil {
+		return nil, nil, errutil.ErrNotFound
+	}
+	if addr.Lat == nil || addr.Lng == nil || (*addr.Lat == 0 && *addr.Lng == 0) {
+		return addr, &ServiceabilityResult{Serviced: true}, nil
+	}
+	result, err := s.CheckServiceability(ctx, *addr.Lat, *addr.Lng)
+	if err != nil {
+		return nil, nil, err
+	}
+	return addr, result, nil
+}
+
 // haversineKm returns the great-circle distance between two lat/lng points (km).
 func haversineKm(lat1, lng1, lat2, lng2 float64) float64 {
 	const earthRadiusKm = 6371.0
@@ -349,10 +374,18 @@ func (s *UserService) ListProvidersForService(ctx context.Context, subcategoryID
 		end = offset + limit
 	}
 	paged := cands[offset:end]
-	offers := make([]*ProviderServiceOffer, 0, len(paged))
+	userIDs := make([]uuid.UUID, 0, len(paged))
 	for _, c := range paged {
-		u, err := s.userRepo.GetByID(ctx, c.profile.UserID)
-		if err != nil {
+		userIDs = append(userIDs, c.profile.UserID)
+	}
+	users, err := s.userRepo.GetByIDs(ctx, userIDs) // batch — avoids per-candidate N+1
+	if err != nil {
+		return nil, 0, err
+	}
+	offers := make([]*ProviderServiceOffer, 0, len(paged))
+	for _, c := range paged { // preserve the (distance/insertion) order of paged
+		u, ok := users[c.profile.UserID]
+		if !ok {
 			continue
 		}
 		offers = append(offers, &ProviderServiceOffer{User: u, Package: c.pkg, DistanceKm: c.dist})

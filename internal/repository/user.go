@@ -12,11 +12,13 @@ import (
 	"vihi-user-service/pkg/errutil"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 type UserRepository interface {
 	Create(ctx context.Context, user *models.User) error
 	GetByID(ctx context.Context, id uuid.UUID) (*models.User, error)
+	GetByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*models.User, error)
 	GetByEmail(ctx context.Context, email string) (*models.User, error)
 	GetByUsername(ctx context.Context, username string) (*models.User, error)
 	GetByPhone(ctx context.Context, phone string) (*models.User, error)
@@ -100,18 +102,20 @@ func (r *userRepository) Create(ctx context.Context, user *models.User) error {
 	return err
 }
 
-func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.User, error) {
-	query := `
-		SELECT id, username, email, phone, password_hash, role,
-		       avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
-		       auth_provider, google_id, last_username_change, username_change_count,
-		       verified, is_banned, banned_until, ban_reason, banned_at, banned_by,
-		       deletion_pending, deletion_scheduled_at, deletion_requested_at,
-		       follower_count, following_count,
-		       created_at, updated_at
-		FROM users
-		WHERE id = $1
-	`
+// userColumns is the canonical users SELECT list; column order MUST match scanUser.
+const userColumns = `id, username, email, phone, password_hash, role,
+	avatar_url, bio, first_name, last_name, gender, date_of_birth, country,
+	auth_provider, google_id, last_username_change, username_change_count,
+	verified, is_banned, banned_until, ban_reason, banned_at, banned_by,
+	deletion_pending, deletion_scheduled_at, deletion_requested_at,
+	follower_count, following_count, created_at, updated_at`
+
+type userRowScanner interface {
+	Scan(dest ...any) error
+}
+
+// scanUser materialises one users row (column order must match userColumns).
+func scanUser(sc userRowScanner) (*models.User, error) {
 	user := &models.User{}
 	var email, phone, passwordHash, avatarURL, bio, googleID sql.NullString
 	var firstName, lastName, gender, country sql.NullString
@@ -119,7 +123,7 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 	var deletionScheduledAt, deletionRequestedAt sql.NullTime
 	var bannedUntil, bannedAt sql.NullTime
 	var banReason, bannedBy sql.NullString
-	err := r.db.QueryRowContext(ctx, query, id).Scan(
+	if err := sc.Scan(
 		&user.ID, &user.Username, &email, &phone, &passwordHash, &user.Role,
 		&avatarURL, &bio,
 		&firstName, &lastName, &gender, &dateOfBirth, &country,
@@ -128,11 +132,7 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 		&user.DeletionPending, &deletionScheduledAt, &deletionRequestedAt,
 		&user.FollowerCount, &user.FollowingCount,
 		&user.CreatedAt, &user.UpdatedAt,
-	)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, errutil.ErrNotFound
-		}
+	); err != nil {
 		return nil, err
 	}
 	assignNullableStrings(user, email, phone, passwordHash, avatarURL, bio, googleID, firstName, lastName, gender, country)
@@ -150,6 +150,39 @@ func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.Use
 		user.DeletionRequestedAt = &deletionRequestedAt.Time
 	}
 	return user, nil
+}
+
+func (r *userRepository) GetByID(ctx context.Context, id uuid.UUID) (*models.User, error) {
+	user, err := scanUser(r.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = $1`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errutil.ErrNotFound
+		}
+		return nil, err
+	}
+	return user, nil
+}
+
+// GetByIDs batch-loads users by id in a single query (avoids N+1 in callers
+// such as ListProvidersForService). Missing ids are simply absent from the map.
+func (r *userRepository) GetByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*models.User, error) {
+	result := make(map[uuid.UUID]*models.User, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = ANY($1::uuid[])`, pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		result[u.ID] = u
+	}
+	return result, rows.Err()
 }
 
 // Helper function to assign nullable strings to user

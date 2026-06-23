@@ -8,6 +8,11 @@ ALTER TABLE service_packages
     ADD COLUMN IF NOT EXISTS duration_minutes INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE service_packages DROP COLUMN IF EXISTS duration;
 
+-- Core discovery query (ListProvidersForSubcategory): WHERE subcategory_id=$1
+-- AND active ... ORDER BY price_minor. Index it to avoid a seq scan.
+CREATE INDEX IF NOT EXISTS idx_service_packages_subcategory_active
+    ON service_packages (subcategory_id, active, price_minor);
+
 ALTER TABLE provider_profiles
     ADD COLUMN IF NOT EXISTS accepting_bookings BOOLEAN NOT NULL DEFAULT FALSE;
 
