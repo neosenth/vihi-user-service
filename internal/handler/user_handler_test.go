@@ -608,6 +608,7 @@ func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*s
 		service.NewFakeProviderProfileRepo(), service.NewFakeServicePackageRepo(),
 		service.NewFakeSavedProviderRepo(), service.NewFakeClientAddressRepo(),
 	)
+	svc.SetServiceabilityDependencies(service.NewFakeServedAreaRepoBengaluru())
 	return svc, userRepo
 }
 

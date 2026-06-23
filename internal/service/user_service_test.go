@@ -625,6 +625,7 @@ func mustNewUserService(t *testing.T) *UserService {
 		NewFakeProviderProfileRepo(), NewFakeServicePackageRepo(),
 		NewFakeSavedProviderRepo(), NewFakeClientAddressRepo(),
 	)
+	svc.SetServiceabilityDependencies(NewFakeServedAreaRepoBengaluru())
 	return svc
 }
 
@@ -649,6 +650,7 @@ func mustNewUserServiceWithPublisher(t *testing.T, publisher Publisher) (*UserSe
 		NewFakeProviderProfileRepo(), NewFakeServicePackageRepo(),
 		NewFakeSavedProviderRepo(), NewFakeClientAddressRepo(),
 	)
+	svc.SetServiceabilityDependencies(NewFakeServedAreaRepoBengaluru())
 	return svc, userRepo
 }
 

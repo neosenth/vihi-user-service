@@ -134,6 +134,7 @@ func main() {
 	servicePackageRepo := repository.NewServicePackageRepository(db)
 	savedProviderRepo := repository.NewSavedProviderRepository(db)
 	clientAddressRepo := repository.NewClientAddressRepository(db)
+	servedAreaRepo := repository.NewServedAreaRepository(db)
 	presenceRepo := presence.NewRepository(db)
 	discoverySettingsRepo := discoverysettings.NewRepository(db)
 	presenceHub := presence.NewHub()
@@ -222,6 +223,7 @@ func main() {
 	userService.SetPresenceHooks(presenceService)
 	userService.SetSupportTicketDependencies(supportTicketRepo, supportUploadCache)
 	userService.SetProviderAccountDependencies(providerProfileRepo, servicePackageRepo, savedProviderRepo, clientAddressRepo)
+	userService.SetServiceabilityDependencies(servedAreaRepo)
 
 	serviceCtx, serviceCancel := context.WithCancel(context.Background())
 	defer serviceCancel()

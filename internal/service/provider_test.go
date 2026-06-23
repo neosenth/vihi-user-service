@@ -28,6 +28,66 @@ func seedUser(t *testing.T, svc *UserService, username string) *models.User {
 	return u
 }
 
+func ptrF64(v float64) *float64 { return &v }
+
+func TestListProvidersForService_FiltersSortsAndPaginates(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+
+	pkgRepo := NewFakeServicePackageRepo()
+	svc.SetProviderAccountDependencies(
+		NewFakeProviderProfileRepo(), pkgRepo,
+		NewFakeSavedProviderRepo(), NewFakeClientAddressRepo(),
+	)
+
+	near := seedUser(t, svc, "pro_near")
+	far := seedUser(t, svc, "pro_far")
+	off := seedUser(t, svc, "pro_off")
+
+	// near + far accept bookings; off does not (must be excluded).
+	pkgRepo.Profiles = map[uuid.UUID]*models.ProviderProfile{
+		near.ID: {UserID: near.ID, Status: models.ProviderStatusLive, AcceptingBookings: true, ServiceAreaCenterLat: ptrF64(12.9716), ServiceAreaCenterLng: ptrF64(77.5946)},
+		far.ID:  {UserID: far.ID, Status: models.ProviderStatusLive, AcceptingBookings: true, ServiceAreaCenterLat: ptrF64(13.35), ServiceAreaCenterLng: ptrF64(77.90)},
+		off.ID:  {UserID: off.ID, Status: models.ProviderStatusLive, AcceptingBookings: false, ServiceAreaCenterLat: ptrF64(12.9716), ServiceAreaCenterLng: ptrF64(77.5946)},
+	}
+
+	seedPkg := func(provider uuid.UUID, subcat string, price int64) {
+		_, err := pkgRepo.Upsert(ctx, &models.ServicePackage{
+			ID: uuid.New(), ProviderID: provider, CategoryID: "salon", SubcategoryID: subcat,
+			Title: "Facial", PriceMinor: price, Currency: "INR", DurationMinutes: 60, Active: true,
+		})
+		require.NoError(t, err)
+	}
+	seedPkg(near.ID, "salon-facial", 90000)
+	seedPkg(far.ID, "salon-facial", 80000)
+	seedPkg(off.ID, "salon-facial", 70000)  // not accepting → excluded
+	seedPkg(near.ID, "salon-waxing", 50000) // different subcategory → excluded
+
+	// No radius: near + far (off excluded by accepting_bookings), nearest first.
+	offers, total, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 0, 10, 0)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, total)
+	require.Len(t, offers, 2)
+	assert.Equal(t, near.ID, offers[0].User.ID)
+	assert.Equal(t, far.ID, offers[1].User.ID)
+	assert.Less(t, offers[0].DistanceKm, offers[1].DistanceKm)
+	assert.Equal(t, "salon-facial", offers[0].Package.SubcategoryID)
+
+	// Tight radius around the query point keeps only the near pro.
+	within, totalWithin, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 5, 10, 0)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, totalWithin)
+	require.Len(t, within, 1)
+	assert.Equal(t, near.ID, within[0].User.ID)
+
+	// Pagination: total reflects all matches, page returns one.
+	page1, totalPaged, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 0, 1, 0)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, totalPaged)
+	require.Len(t, page1, 1)
+	assert.Equal(t, near.ID, page1[0].User.ID)
+}
+
 func TestBecomeProvider_FirstCallStartsOnboarding(t *testing.T) {
 	svc := mustNewUserService(t)
 	ctx := context.Background()
@@ -113,17 +173,22 @@ func TestServicePackage_UpsertAndList(t *testing.T) {
 	user := seedUser(t, svc, "pro6")
 
 	pkg := &models.ServicePackage{
-		CategoryID: "cat-1",
-		Title:      "Birthday Decor",
-		PriceMinor: 500000,
-		Currency:   "INR",
-		Duration:   "3h",
-		Active:     true,
+		CategoryID:      "cat-1",
+		SubcategoryID:   "sub-1",
+		Title:           "Bridal Makeup",
+		PriceMinor:      500000,
+		Currency:        "INR",
+		DurationMinutes: 90,
+		Perks:           []string{"Pro kit", "Trial"},
+		Active:          true,
 	}
 	saved, err := svc.UpsertServicePackage(ctx, user.ID, pkg)
 	require.NoError(t, err)
 	assert.NotEqual(t, uuid.Nil, saved.ID)
 	assert.Equal(t, user.ID, saved.ProviderID)
+	assert.Equal(t, "sub-1", saved.SubcategoryID)
+	assert.EqualValues(t, 90, saved.DurationMinutes)
+	assert.Equal(t, []string{"Pro kit", "Trial"}, saved.Perks)
 
 	// Update the same package.
 	saved.Title = "Birthday Decor Deluxe"
@@ -145,7 +210,7 @@ func TestServicePackage_DeleteOnlyOwn(t *testing.T) {
 	owner := seedUser(t, svc, "owner")
 	other := seedUser(t, svc, "other")
 
-	saved, err := svc.UpsertServicePackage(ctx, owner.ID, &models.ServicePackage{Title: "p"})
+	saved, err := svc.UpsertServicePackage(ctx, owner.ID, &models.ServicePackage{Title: "p", SubcategoryID: "sub-1", DurationMinutes: 30})
 	require.NoError(t, err)
 
 	// Another provider can't delete it.
@@ -157,6 +222,44 @@ func TestServicePackage_DeleteOnlyOwn(t *testing.T) {
 	list, err := svc.ListMyServicePackages(ctx, owner.ID)
 	require.NoError(t, err)
 	assert.Empty(t, list)
+}
+
+func TestSetAcceptingBookings_Toggles(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+	user := seedUser(t, svc, "pro-avail")
+	_, err := svc.BecomeProvider(ctx, user.ID, ProviderProfileInput{
+		CategoryIDs: []string{"hair"},
+		ServiceArea: &ServiceAreaInput{City: "Bengaluru", CenterLat: 12.97, CenterLng: 77.59, RadiusKm: 30},
+	})
+	require.NoError(t, err)
+
+	updated, err := svc.SetAcceptingBookings(ctx, user.ID, true)
+	require.NoError(t, err)
+	assert.True(t, updated.AcceptingBookings)
+
+	updated, err = svc.SetAcceptingBookings(ctx, user.ID, false)
+	require.NoError(t, err)
+	assert.False(t, updated.AcceptingBookings)
+}
+
+func TestCheckServiceability_InsideAndOutside(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+
+	// Inside the seeded Bengaluru area (MG Road).
+	in, err := svc.CheckServiceability(ctx, 12.9756, 77.6068)
+	require.NoError(t, err)
+	assert.True(t, in.Serviced)
+	assert.Equal(t, "Bengaluru", in.City)
+	assert.NotEmpty(t, in.AreaID)
+
+	// Far outside (Delhi) — not serviced, nearest area reported, no match id.
+	out, err := svc.CheckServiceability(ctx, 28.6139, 77.2090)
+	require.NoError(t, err)
+	assert.False(t, out.Serviced)
+	assert.Empty(t, out.AreaID)
+	assert.Equal(t, "Bengaluru", out.City)
 }
 
 func TestSaveProvider_AndList(t *testing.T) {
@@ -248,7 +351,7 @@ func TestPurgeProviderAccountData(t *testing.T) {
 
 	_, err := svc.BecomeProvider(ctx, user.ID, ProviderProfileInput{CategoryIDs: []string{"c"}})
 	require.NoError(t, err)
-	_, err = svc.UpsertServicePackage(ctx, user.ID, &models.ServicePackage{Title: "p"})
+	_, err = svc.UpsertServicePackage(ctx, user.ID, &models.ServicePackage{Title: "p", SubcategoryID: "sub-1", DurationMinutes: 30})
 	require.NoError(t, err)
 	require.NoError(t, svc.SaveProvider(ctx, user.ID, provider.ID))
 	_, err = svc.UpsertAddress(ctx, user.ID, &models.ClientAddress{Line1: "addr"})

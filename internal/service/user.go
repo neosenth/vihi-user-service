@@ -99,6 +99,7 @@ type UserService struct {
 	servicePackageRepo  repository.ServicePackageRepository
 	savedProviderRepo   repository.SavedProviderRepository
 	clientAddressRepo   repository.ClientAddressRepository
+	servedAreaRepo      repository.ServedAreaRepository
 }
 
 const (
@@ -165,6 +166,13 @@ func (s *UserService) SetProviderAccountDependencies(
 	s.servicePackageRepo = servicePackageRepo
 	s.savedProviderRepo = savedProviderRepo
 	s.clientAddressRepo = clientAddressRepo
+}
+
+// SetServiceabilityDependencies wires the served-areas repository (Lumé pivot).
+// Kept as a separate setter so existing SetProviderAccountDependencies callers
+// and tests don't need to change.
+func (s *UserService) SetServiceabilityDependencies(servedAreaRepo repository.ServedAreaRepository) {
+	s.servedAreaRepo = servedAreaRepo
 }
 
 // User CRUD operations

@@ -17,15 +17,31 @@ type ProviderProfileRepository interface {
 	Upsert(ctx context.Context, profile *models.ProviderProfile) (*models.ProviderProfile, error)
 	GetByUserID(ctx context.Context, userID uuid.UUID) (*models.ProviderProfile, error)
 	GetByUserIDs(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]*models.ProviderProfile, error)
+	SetAcceptingBookings(ctx context.Context, userID uuid.UUID, accepting bool) (*models.ProviderProfile, error)
 	DeleteByUserID(ctx context.Context, userID uuid.UUID) error
 }
 
 // ServicePackageRepository persists provider service packages.
+// ProviderOfferRow pairs a LIVE provider's profile with the active service
+// package they offer for a requested subcategory.
+type ProviderOfferRow struct {
+	Profile *models.ProviderProfile
+	Package *models.ServicePackage
+}
+
 type ServicePackageRepository interface {
 	Upsert(ctx context.Context, pkg *models.ServicePackage) (*models.ServicePackage, error)
 	ListByProvider(ctx context.Context, providerID uuid.UUID) ([]*models.ServicePackage, error)
+	// ListProvidersForSubcategory returns LIVE, booking-accepting providers with an
+	// active package for the subcategory (cheapest first, capLimit rows max).
+	ListProvidersForSubcategory(ctx context.Context, subcategoryID string, capLimit int) ([]ProviderOfferRow, error)
 	Delete(ctx context.Context, providerID, packageID uuid.UUID) error
 	DeleteByProvider(ctx context.Context, providerID uuid.UUID) error
+}
+
+// ServedAreaRepository reads backend-controlled serviceability coverage areas.
+type ServedAreaRepository interface {
+	ListActive(ctx context.Context) ([]*models.ServedArea, error)
 }
 
 // SavedProviderRepository persists a client's saved providers.
@@ -60,7 +76,7 @@ func NewProviderProfileRepository(db *sql.DB) ProviderProfileRepository {
 const providerProfileColumns = `
 	user_id, status, category_ids,
 	service_area_city, service_area_center_lat, service_area_center_lng, service_area_radius_km,
-	headline, bio_long, payout_ready, completed_bookings_count,
+	headline, bio_long, payout_ready, completed_bookings_count, accepting_bookings,
 	created_at, updated_at
 `
 
@@ -70,7 +86,7 @@ func scanProviderProfile(scanner interface{ Scan(...any) error }) (*models.Provi
 	if err := scanner.Scan(
 		&p.UserID, &p.Status, &categoryIDs,
 		&p.ServiceAreaCity, &p.ServiceAreaCenterLat, &p.ServiceAreaCenterLng, &p.ServiceAreaRadiusKm,
-		&p.Headline, &p.BioLong, &p.PayoutReady, &p.CompletedBookingsCount,
+		&p.Headline, &p.BioLong, &p.PayoutReady, &p.CompletedBookingsCount, &p.AcceptingBookings,
 		&p.CreatedAt, &p.UpdatedAt,
 	); err != nil {
 		return nil, err
@@ -84,9 +100,9 @@ func (r *providerProfileRepository) Upsert(ctx context.Context, profile *models.
 		INSERT INTO provider_profiles (
 			user_id, status, category_ids,
 			service_area_city, service_area_center_lat, service_area_center_lng, service_area_radius_km,
-			headline, bio_long, payout_ready, completed_bookings_count
+			headline, bio_long, payout_ready, completed_bookings_count, accepting_bookings
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (user_id) DO UPDATE SET
 			status = EXCLUDED.status,
 			category_ids = EXCLUDED.category_ids,
@@ -98,14 +114,32 @@ func (r *providerProfileRepository) Upsert(ctx context.Context, profile *models.
 			bio_long = EXCLUDED.bio_long,
 			payout_ready = EXCLUDED.payout_ready,
 			completed_bookings_count = EXCLUDED.completed_bookings_count,
+			accepting_bookings = EXCLUDED.accepting_bookings,
 			updated_at = CURRENT_TIMESTAMP
 		RETURNING ` + providerProfileColumns
 	row := r.db.QueryRowContext(ctx, query,
 		profile.UserID, profile.Status, pq.StringArray(profile.CategoryIDs),
 		profile.ServiceAreaCity, profile.ServiceAreaCenterLat, profile.ServiceAreaCenterLng, profile.ServiceAreaRadiusKm,
-		profile.Headline, profile.BioLong, profile.PayoutReady, profile.CompletedBookingsCount,
+		profile.Headline, profile.BioLong, profile.PayoutReady, profile.CompletedBookingsCount, profile.AcceptingBookings,
 	)
 	return scanProviderProfile(row)
+}
+
+// SetAcceptingBookings flips the provider's real-time booking-availability flag.
+func (r *providerProfileRepository) SetAcceptingBookings(ctx context.Context, userID uuid.UUID, accepting bool) (*models.ProviderProfile, error) {
+	query := `UPDATE provider_profiles
+		SET accepting_bookings = $2, updated_at = CURRENT_TIMESTAMP
+		WHERE user_id = $1
+		RETURNING ` + providerProfileColumns
+	row := r.db.QueryRowContext(ctx, query, userID, accepting)
+	profile, err := scanProviderProfile(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errutil.ErrNotFound
+		}
+		return nil, err
+	}
+	return profile, nil
 }
 
 func (r *providerProfileRepository) GetByUserID(ctx context.Context, userID uuid.UUID) (*models.ProviderProfile, error) {
@@ -160,42 +194,46 @@ func NewServicePackageRepository(db *sql.DB) ServicePackageRepository {
 }
 
 const servicePackageColumns = `
-	id, provider_id, category_id, title, description,
-	price_minor, currency, duration, active, created_at, updated_at
+	id, provider_id, category_id, subcategory_id, title, description,
+	price_minor, currency, duration_minutes, perks, active, created_at, updated_at
 `
 
 func scanServicePackage(scanner interface{ Scan(...any) error }) (*models.ServicePackage, error) {
 	p := &models.ServicePackage{}
+	var perks pq.StringArray
 	if err := scanner.Scan(
-		&p.ID, &p.ProviderID, &p.CategoryID, &p.Title, &p.Description,
-		&p.PriceMinor, &p.Currency, &p.Duration, &p.Active, &p.CreatedAt, &p.UpdatedAt,
+		&p.ID, &p.ProviderID, &p.CategoryID, &p.SubcategoryID, &p.Title, &p.Description,
+		&p.PriceMinor, &p.Currency, &p.DurationMinutes, &perks, &p.Active, &p.CreatedAt, &p.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
+	p.Perks = []string(perks)
 	return p, nil
 }
 
 func (r *servicePackageRepository) Upsert(ctx context.Context, pkg *models.ServicePackage) (*models.ServicePackage, error) {
 	query := `
 		INSERT INTO service_packages (
-			id, provider_id, category_id, title, description,
-			price_minor, currency, duration, active
+			id, provider_id, category_id, subcategory_id, title, description,
+			price_minor, currency, duration_minutes, perks, active
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		ON CONFLICT (id) DO UPDATE SET
 			category_id = EXCLUDED.category_id,
+			subcategory_id = EXCLUDED.subcategory_id,
 			title = EXCLUDED.title,
 			description = EXCLUDED.description,
 			price_minor = EXCLUDED.price_minor,
 			currency = EXCLUDED.currency,
-			duration = EXCLUDED.duration,
+			duration_minutes = EXCLUDED.duration_minutes,
+			perks = EXCLUDED.perks,
 			active = EXCLUDED.active,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE service_packages.provider_id = EXCLUDED.provider_id
 		RETURNING ` + servicePackageColumns
 	row := r.db.QueryRowContext(ctx, query,
-		pkg.ID, pkg.ProviderID, pkg.CategoryID, pkg.Title, pkg.Description,
-		pkg.PriceMinor, pkg.Currency, pkg.Duration, pkg.Active,
+		pkg.ID, pkg.ProviderID, pkg.CategoryID, pkg.SubcategoryID, pkg.Title, pkg.Description,
+		pkg.PriceMinor, pkg.Currency, pkg.DurationMinutes, pq.StringArray(pkg.Perks), pkg.Active,
 	)
 	saved, err := scanServicePackage(row)
 	if err != nil {
@@ -227,6 +265,52 @@ func (r *servicePackageRepository) ListByProvider(ctx context.Context, providerI
 		packages = append(packages, pkg)
 	}
 	return packages, rows.Err()
+}
+
+func (r *servicePackageRepository) ListProvidersForSubcategory(ctx context.Context, subcategoryID string, capLimit int) ([]ProviderOfferRow, error) {
+	if capLimit <= 0 {
+		capLimit = 500
+	}
+	query := `
+		SELECT
+			pp.user_id, pp.status, pp.category_ids,
+			pp.service_area_city, pp.service_area_center_lat, pp.service_area_center_lng, pp.service_area_radius_km,
+			pp.headline, pp.bio_long, pp.payout_ready, pp.completed_bookings_count, pp.accepting_bookings,
+			pp.created_at, pp.updated_at,
+			sp.id, sp.provider_id, sp.category_id, sp.subcategory_id, sp.title, sp.description,
+			sp.price_minor, sp.currency, sp.duration_minutes, sp.perks, sp.active, sp.created_at, sp.updated_at
+		FROM service_packages sp
+		JOIN provider_profiles pp ON pp.user_id = sp.provider_id
+		WHERE sp.subcategory_id = $1 AND sp.active = TRUE
+			AND pp.status = $2 AND pp.accepting_bookings = TRUE
+		ORDER BY sp.price_minor ASC
+		LIMIT $3`
+	rows, err := r.db.QueryContext(ctx, query, subcategoryID, models.ProviderStatusLive, capLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProviderOfferRow
+	for rows.Next() {
+		p := &models.ProviderProfile{}
+		pkg := &models.ServicePackage{}
+		var categoryIDs pq.StringArray
+		var perks pq.StringArray
+		if err := rows.Scan(
+			&p.UserID, &p.Status, &categoryIDs,
+			&p.ServiceAreaCity, &p.ServiceAreaCenterLat, &p.ServiceAreaCenterLng, &p.ServiceAreaRadiusKm,
+			&p.Headline, &p.BioLong, &p.PayoutReady, &p.CompletedBookingsCount, &p.AcceptingBookings,
+			&p.CreatedAt, &p.UpdatedAt,
+			&pkg.ID, &pkg.ProviderID, &pkg.CategoryID, &pkg.SubcategoryID, &pkg.Title, &pkg.Description,
+			&pkg.PriceMinor, &pkg.Currency, &pkg.DurationMinutes, &perks, &pkg.Active, &pkg.CreatedAt, &pkg.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		p.CategoryIDs = []string(categoryIDs)
+		pkg.Perks = []string(perks)
+		out = append(out, ProviderOfferRow{Profile: p, Package: pkg})
+	}
+	return out, rows.Err()
 }
 
 func (r *servicePackageRepository) Delete(ctx context.Context, providerID, packageID uuid.UUID) error {
@@ -424,4 +508,44 @@ func (r *clientAddressRepository) Delete(ctx context.Context, userID, addressID 
 func (r *clientAddressRepository) DeleteByUser(ctx context.Context, userID uuid.UUID) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM client_addresses WHERE user_id = $1`, userID)
 	return err
+}
+
+// ---------------------------------------------------------------------------
+// ServedAreaRepository
+// ---------------------------------------------------------------------------
+
+type servedAreaRepository struct {
+	db *sql.DB
+}
+
+func NewServedAreaRepository(db *sql.DB) ServedAreaRepository {
+	return &servedAreaRepository{db: db}
+}
+
+const servedAreaColumns = `
+	id, city, center_lat, center_lng, radius_km, active, created_at, updated_at
+`
+
+func (r *servedAreaRepository) ListActive(ctx context.Context) ([]*models.ServedArea, error) {
+	query := `SELECT ` + servedAreaColumns + `
+		FROM served_areas
+		WHERE active = TRUE
+		ORDER BY city ASC`
+	rows, err := r.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var areas []*models.ServedArea
+	for rows.Next() {
+		a := &models.ServedArea{}
+		if err := rows.Scan(
+			&a.ID, &a.City, &a.CenterLat, &a.CenterLng, &a.RadiusKm, &a.Active,
+			&a.CreatedAt, &a.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		areas = append(areas, a)
+	}
+	return areas, rows.Err()
 }

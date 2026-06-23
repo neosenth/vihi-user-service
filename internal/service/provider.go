@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
+	"sort"
 	"strings"
 
 	"vihi-user-service/internal/models"
@@ -10,6 +12,19 @@ import (
 
 	"github.com/google/uuid"
 )
+
+// ProviderServiceOffer is a provider + the active package they offer for a
+// requested subcategory, with distance from the query point (0 when no geo was
+// supplied). Built by [UserService.ListProvidersForService].
+type ProviderServiceOffer struct {
+	User       *models.User
+	Package    *models.ServicePackage
+	DistanceKm float64
+}
+
+// providerOfferQueryCap bounds the candidate rows pulled before in-Go geo
+// filtering + pagination (dev-scale; no PostGIS).
+const providerOfferQueryCap = 500
 
 // ProviderProfileInput carries the editable fields of a provider profile.
 type ProviderProfileInput struct {
@@ -186,15 +201,83 @@ func (s *UserService) UpsertServicePackage(ctx context.Context, providerID uuid.
 		pkg.ID = uuid.New()
 	}
 	pkg.CategoryID = strings.TrimSpace(pkg.CategoryID)
+	pkg.SubcategoryID = strings.TrimSpace(pkg.SubcategoryID)
 	pkg.Title = strings.TrimSpace(pkg.Title)
 	pkg.Currency = strings.TrimSpace(pkg.Currency)
 	if pkg.Title == "" {
 		return nil, errutil.NewInvalidArgumentError(ctx, "title is required", map[string]string{"title": "required"})
 	}
+	if pkg.SubcategoryID == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "subcategory_id is required", map[string]string{"subcategory_id": "required"})
+	}
 	if pkg.PriceMinor < 0 {
 		return nil, errutil.NewInvalidArgumentError(ctx, "price_minor must be non-negative", map[string]string{"price_minor": "must be >= 0"})
 	}
+	if pkg.DurationMinutes <= 0 {
+		return nil, errutil.NewInvalidArgumentError(ctx, "duration_minutes must be positive", map[string]string{"duration_minutes": "must be > 0"})
+	}
 	return s.servicePackageRepo.Upsert(ctx, pkg)
+}
+
+// SetAcceptingBookings flips the caller's real-time booking-availability toggle.
+func (s *UserService) SetAcceptingBookings(ctx context.Context, userID uuid.UUID, accepting bool) (*models.ProviderProfile, error) {
+	if err := s.requireProviderAccountDeps(ctx); err != nil {
+		return nil, err
+	}
+	return s.providerProfileRepo.SetAcceptingBookings(ctx, userID, accepting)
+}
+
+// ServiceabilityResult is the outcome of a CheckServiceability lookup.
+type ServiceabilityResult struct {
+	Serviced bool
+	City     string // matched area's city, else the nearest area's city
+	AreaID   string // matched ServedArea id when serviced; empty otherwise
+}
+
+// ListServedAreas returns the active serviceability coverage areas.
+func (s *UserService) ListServedAreas(ctx context.Context) ([]*models.ServedArea, error) {
+	if s.servedAreaRepo == nil {
+		return nil, errutil.NewInternalError(ctx, "serviceability storage is not configured")
+	}
+	return s.servedAreaRepo.ListActive(ctx)
+}
+
+// CheckServiceability reports whether (lat,lng) falls inside an active served
+// area, using an in-Go haversine (no PostGIS). When serviced, City/AreaID name
+// the matched area; otherwise City is the nearest area's city (best-effort) so
+// the client can show a friendly "not in <city> yet" message.
+func (s *UserService) CheckServiceability(ctx context.Context, lat, lng float64) (*ServiceabilityResult, error) {
+	if s.servedAreaRepo == nil {
+		return nil, errutil.NewInternalError(ctx, "serviceability storage is not configured")
+	}
+	areas, err := s.servedAreaRepo.ListActive(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nearestCity := ""
+	nearestDist := math.MaxFloat64
+	for _, a := range areas {
+		d := haversineKm(lat, lng, a.CenterLat, a.CenterLng)
+		if d <= float64(a.RadiusKm) {
+			return &ServiceabilityResult{Serviced: true, City: a.City, AreaID: a.ID.String()}, nil
+		}
+		if d < nearestDist {
+			nearestDist = d
+			nearestCity = a.City
+		}
+	}
+	return &ServiceabilityResult{Serviced: false, City: nearestCity}, nil
+}
+
+// haversineKm returns the great-circle distance between two lat/lng points (km).
+func haversineKm(lat1, lng1, lat2, lng2 float64) float64 {
+	const earthRadiusKm = 6371.0
+	dLat := (lat2 - lat1) * math.Pi / 180
+	dLng := (lng2 - lng1) * math.Pi / 180
+	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
+		math.Cos(lat1*math.Pi/180)*math.Cos(lat2*math.Pi/180)*
+			math.Sin(dLng/2)*math.Sin(dLng/2)
+	return earthRadiusKm * 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
 }
 
 // ListMyServicePackages returns the caller's service packages.
@@ -217,6 +300,87 @@ func (s *UserService) ListProviderServicePackages(ctx context.Context, providerI
 		return nil
 	}
 	return packages
+}
+
+// ListProvidersForService returns LIVE, booking-accepting providers who offer an
+// active package for the subcategory, with in-Go haversine distance + radius
+// filtering and pagination (no PostGIS). booking-service consumes this.
+func (s *UserService) ListProvidersForService(ctx context.Context, subcategoryID string, lat, lng float64, radiusKm, limit, offset int) ([]*ProviderServiceOffer, int64, error) {
+	if err := s.requireProviderAccountDeps(ctx); err != nil {
+		return nil, 0, err
+	}
+	subcategoryID = strings.TrimSpace(subcategoryID)
+	if subcategoryID == "" {
+		return nil, 0, errutil.ErrInvalidArgument
+	}
+	rows, err := s.servicePackageRepo.ListProvidersForSubcategory(ctx, subcategoryID, providerOfferQueryCap)
+	if err != nil {
+		return nil, 0, err
+	}
+	hasGeo := lat != 0 || lng != 0
+	type cand struct {
+		profile *models.ProviderProfile
+		pkg     *models.ServicePackage
+		dist    float64
+	}
+	cands := make([]cand, 0, len(rows))
+	for _, r := range rows {
+		dist := 0.0
+		if hasGeo && r.Profile.ServiceAreaCenterLat != nil && r.Profile.ServiceAreaCenterLng != nil {
+			dist = haversineKm(lat, lng, *r.Profile.ServiceAreaCenterLat, *r.Profile.ServiceAreaCenterLng)
+			if radiusKm > 0 && dist > float64(radiusKm) {
+				continue
+			}
+		}
+		cands = append(cands, cand{profile: r.Profile, pkg: r.Package, dist: dist})
+	}
+	if hasGeo {
+		sort.SliceStable(cands, func(i, j int) bool { return cands[i].dist < cands[j].dist })
+	}
+	total := int64(len(cands))
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(cands) {
+		offset = len(cands)
+	}
+	end := len(cands)
+	if limit > 0 && offset+limit < end {
+		end = offset + limit
+	}
+	paged := cands[offset:end]
+	offers := make([]*ProviderServiceOffer, 0, len(paged))
+	for _, c := range paged {
+		u, err := s.userRepo.GetByID(ctx, c.profile.UserID)
+		if err != nil {
+			continue
+		}
+		offers = append(offers, &ProviderServiceOffer{User: u, Package: c.pkg, DistanceKm: c.dist})
+	}
+	return offers, total, nil
+}
+
+// GetProviderStorefront returns a provider's public user + active service
+// packages for the storefront (booking-service adds ratings/reviews).
+func (s *UserService) GetProviderStorefront(ctx context.Context, providerID uuid.UUID) (*models.User, []*models.ServicePackage, error) {
+	if err := s.requireProviderAccountDeps(ctx); err != nil {
+		return nil, nil, err
+	}
+	user, err := s.userRepo.GetByID(ctx, providerID)
+	if err != nil {
+		return nil, nil, err
+	}
+	packages, err := s.servicePackageRepo.ListByProvider(ctx, providerID)
+	if err != nil {
+		return nil, nil, err
+	}
+	active := make([]*models.ServicePackage, 0, len(packages))
+	for _, p := range packages {
+		if p.Active {
+			active = append(active, p)
+		}
+	}
+	return user, active, nil
 }
 
 // DeleteServicePackage removes a service package owned by the caller.

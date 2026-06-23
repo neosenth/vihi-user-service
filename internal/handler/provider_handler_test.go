@@ -72,17 +72,23 @@ func TestHandler_UpsertServicePackage_ListMyServicePackages(t *testing.T) {
 
 	upResp, err := h.UpsertServicePackage(ctx, connect.NewRequest(&userv1.UpsertServicePackageRequest{
 		ServicePackage: &userv1.ServicePackage{
-			CategoryId: "cat-2",
-			Title:      "Anniversary Package",
-			PriceMinor: 1200000,
-			Currency:   "INR",
-			Active:     true,
+			CategoryId:      "cat-2",
+			SubcategoryId:   "sub-2",
+			Title:           "Anniversary Package",
+			PriceMinor:      1200000,
+			Currency:        "INR",
+			DurationMinutes: 120,
+			Perks:           []string{"Premium kit", "Aftercare"},
+			Active:          true,
 		},
 	}))
 	require.NoError(t, err)
 	require.NotNil(t, upResp.Msg.ServicePackage)
 	assert.NotEmpty(t, upResp.Msg.ServicePackage.Id)
 	assert.Equal(t, user.ID.String(), upResp.Msg.ServicePackage.ProviderId)
+	assert.Equal(t, "sub-2", upResp.Msg.ServicePackage.SubcategoryId)
+	assert.EqualValues(t, 120, upResp.Msg.ServicePackage.DurationMinutes)
+	assert.Equal(t, []string{"Premium kit", "Aftercare"}, upResp.Msg.ServicePackage.Perks)
 
 	listResp, err := h.ListMyServicePackages(ctx, connect.NewRequest(&userv1.ListMyServicePackagesRequest{}))
 	require.NoError(t, err)
@@ -232,10 +238,12 @@ func TestHandler_GetProfileSharePreview_IncludesStorefront(t *testing.T) {
 	require.NoError(t, err)
 	_, err = h.UpsertServicePackage(provCtx, connect.NewRequest(&userv1.UpsertServicePackageRequest{
 		ServicePackage: &userv1.ServicePackage{
-			Title:      "Basic",
-			PriceMinor: 300000,
-			Currency:   "INR",
-			Active:     true,
+			SubcategoryId:   "sub-3",
+			Title:           "Basic",
+			PriceMinor:      300000,
+			Currency:        "INR",
+			DurationMinutes: 60,
+			Active:          true,
 		},
 	}))
 	require.NoError(t, err)

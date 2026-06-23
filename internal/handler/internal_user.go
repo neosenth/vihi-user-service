@@ -649,6 +649,79 @@ func (h *InternalUserServiceHandler) BatchGetBlockStatuses(
 	return connect.NewResponse(&userv1.BatchGetBlockStatusesResponse{Entries: entries}), nil
 }
 
+// ListProvidersForService returns LIVE, booking-accepting providers who offer an
+// active package for the subcategory (beauty-pivot catalog; service-to-service).
+func (h *InternalUserServiceHandler) ListProvidersForService(
+	ctx context.Context,
+	req *connect.Request[userv1.ListProvidersForServiceRequest],
+) (*connect.Response[userv1.ListProvidersForServiceResponse], error) {
+	subcategoryID := strings.TrimSpace(req.Msg.GetSubcategoryId())
+	if subcategoryID == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "subcategory_id is required", map[string]string{"subcategoryId": "required"})
+	}
+	page, pageSize := h.internalPagination(req.Msg.GetPagination())
+	offset := int((page - 1) * pageSize)
+	offers, total, err := h.service.ListProvidersForService(
+		ctx, subcategoryID, req.Msg.GetLat(), req.Msg.GetLng(), int(req.Msg.GetRadiusKm()), int(pageSize), offset,
+	)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	users := make([]*models.User, len(offers))
+	protoUsers := make([]*userv1.PublicUser, len(offers))
+	for i, o := range offers {
+		users[i] = o.User
+		protoUsers[i] = toPublicUser(o.User)
+	}
+	populatePublicUserProviderProfiles(ctx, h.service, users, protoUsers)
+	out := make([]*userv1.InternalProviderOffer, len(offers))
+	for i, o := range offers {
+		out[i] = &userv1.InternalProviderOffer{
+			Provider:   protoUsers[i],
+			Package:    toProtoServicePackage(o.Package),
+			DistanceKm: o.DistanceKm,
+		}
+	}
+	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
+	return connect.NewResponse(&userv1.ListProvidersForServiceResponse{
+		Offers: out,
+		Pagination: &commonv1.PaginationResponse{
+			Page:        page,
+			PageSize:    pageSize,
+			TotalItems:  total,
+			TotalPages:  totalPages,
+			HasNext:     page < totalPages,
+			HasPrevious: page > 1,
+		},
+	}), nil
+}
+
+// GetProviderStorefront returns a provider's public profile + active service
+// packages for the storefront (service-to-service).
+func (h *InternalUserServiceHandler) GetProviderStorefront(
+	ctx context.Context,
+	req *connect.Request[userv1.GetProviderStorefrontRequest],
+) (*connect.Response[userv1.GetProviderStorefrontResponse], error) {
+	id, err := uuid.Parse(strings.TrimSpace(req.Msg.GetProviderId()))
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid provider id format", map[string]string{"providerId": "must be a valid UUID"})
+	}
+	user, packages, err := h.service.GetProviderStorefront(ctx, id)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	protoUser := toPublicUser(user)
+	populatePublicUserProviderProfile(ctx, h.service, user, protoUser)
+	protoPkgs := make([]*userv1.ServicePackage, len(packages))
+	for i, p := range packages {
+		protoPkgs[i] = toProtoServicePackage(p)
+	}
+	return connect.NewResponse(&userv1.GetProviderStorefrontResponse{
+		Provider: protoUser,
+		Packages: protoPkgs,
+	}), nil
+}
+
 func (h *InternalUserServiceHandler) internalPagination(p *commonv1.PaginationRequest) (int32, int32) {
 	page := int32(1)
 	pageSize := int32(h.config.Service.DefaultPageSize)

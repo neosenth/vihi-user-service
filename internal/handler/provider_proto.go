@@ -78,6 +78,7 @@ func toProtoProviderProfile(p *models.ProviderProfile) *userv1.ProviderProfile {
 		BioLong:                p.BioLong,
 		PayoutReady:            p.PayoutReady,
 		CompletedBookingsCount: p.CompletedBookingsCount,
+		AcceptingBookings:      p.AcceptingBookings,
 	}
 }
 
@@ -87,15 +88,32 @@ func toProtoServicePackage(p *models.ServicePackage) *userv1.ServicePackage {
 		return nil
 	}
 	return &userv1.ServicePackage{
-		Id:          p.ID.String(),
-		ProviderId:  p.ProviderID.String(),
-		CategoryId:  p.CategoryID,
-		Title:       p.Title,
-		Description: p.Description,
-		PriceMinor:  p.PriceMinor,
-		Currency:    p.Currency,
-		Duration:    p.Duration,
-		Active:      p.Active,
+		Id:              p.ID.String(),
+		ProviderId:      p.ProviderID.String(),
+		CategoryId:      p.CategoryID,
+		SubcategoryId:   p.SubcategoryID,
+		Title:           p.Title,
+		Description:     p.Description,
+		PriceMinor:      p.PriceMinor,
+		Currency:        p.Currency,
+		DurationMinutes: p.DurationMinutes,
+		Perks:           append([]string(nil), p.Perks...),
+		Active:          p.Active,
+	}
+}
+
+// toProtoServedArea converts a served-area config row to its proto form.
+func toProtoServedArea(a *models.ServedArea) *userv1.ServedArea {
+	if a == nil {
+		return nil
+	}
+	return &userv1.ServedArea{
+		Id:        a.ID.String(),
+		City:      a.City,
+		CenterLat: a.CenterLat,
+		CenterLng: a.CenterLng,
+		RadiusKm:  a.RadiusKm,
+		Active:    a.Active,
 	}
 }
 

@@ -91,13 +91,15 @@ func (h *UserHandler) UpsertServicePackage(ctx context.Context, req *connect.Req
 	}
 
 	pkg := &models.ServicePackage{
-		CategoryID:  in.GetCategoryId(),
-		Title:       in.GetTitle(),
-		Description: in.GetDescription(),
-		PriceMinor:  in.GetPriceMinor(),
-		Currency:    in.GetCurrency(),
-		Duration:    in.GetDuration(),
-		Active:      in.GetActive(),
+		CategoryID:      in.GetCategoryId(),
+		SubcategoryID:   in.GetSubcategoryId(),
+		Title:           in.GetTitle(),
+		Description:     in.GetDescription(),
+		PriceMinor:      in.GetPriceMinor(),
+		Currency:        in.GetCurrency(),
+		DurationMinutes: in.GetDurationMinutes(),
+		Perks:           in.GetPerks(),
+		Active:          in.GetActive(),
 	}
 	if id := in.GetId(); id != "" {
 		parsed, parseErr := uuid.Parse(id)
@@ -158,6 +160,59 @@ func (h *UserHandler) DeleteServicePackage(ctx context.Context, req *connect.Req
 	}
 
 	return connect.NewResponse(&userv1.DeleteServicePackageResponse{}), nil
+}
+
+// Availability + serviceability
+
+// SetProviderAvailability toggles the caller's real-time booking-availability
+// flag (online/offline for bookings; distinct from chat presence).
+func (h *UserHandler) SetProviderAvailability(ctx context.Context, req *connect.Request[userv1.SetProviderAvailabilityRequest]) (*connect.Response[userv1.SetProviderAvailabilityResponse], error) {
+	userID, err := authUserIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	profile, err := h.service.SetAcceptingBookings(ctx, userID, req.Msg.GetAcceptingBookings())
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	return connect.NewResponse(&userv1.SetProviderAvailabilityResponse{
+		ProviderProfile: toProtoProviderProfile(profile),
+	}), nil
+}
+
+// CheckServiceability reports whether a lat/lng falls inside an active served
+// area (in-Go haversine). Public: called on app open + address change.
+func (h *UserHandler) CheckServiceability(ctx context.Context, req *connect.Request[userv1.CheckServiceabilityRequest]) (*connect.Response[userv1.CheckServiceabilityResponse], error) {
+	result, err := h.service.CheckServiceability(ctx, req.Msg.GetLat(), req.Msg.GetLng())
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	resp := &userv1.CheckServiceabilityResponse{
+		Serviced: result.Serviced,
+		City:     result.City,
+		AreaId:   result.AreaID,
+	}
+	if !result.Serviced {
+		if result.City != "" {
+			resp.Message = "We're not in " + result.City + " yet"
+		} else {
+			resp.Message = "We're not in your area yet"
+		}
+	}
+	return connect.NewResponse(resp), nil
+}
+
+// ListServedAreas returns the active serviceability coverage areas. Public.
+func (h *UserHandler) ListServedAreas(ctx context.Context, req *connect.Request[userv1.ListServedAreasRequest]) (*connect.Response[userv1.ListServedAreasResponse], error) {
+	areas, err := h.service.ListServedAreas(ctx)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	protoAreas := make([]*userv1.ServedArea, 0, len(areas))
+	for _, a := range areas {
+		protoAreas = append(protoAreas, toProtoServedArea(a))
+	}
+	return connect.NewResponse(&userv1.ListServedAreasResponse{Areas: protoAreas}), nil
 }
 
 // Saved providers

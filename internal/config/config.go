@@ -356,6 +356,8 @@ func Load() *Config {
 		"/user.v1.UserService/GetProfileSharePreview":    true,
 		"/user.v1.UserService/RefreshToken":              true,
 		"/user.v1.UserService/GetAppConfig":              true, // App update policy (public, pre-login)
+		"/user.v1.UserService/CheckServiceability":       true, // Coverage check (app open / address change, pre-login OK)
+		"/user.v1.UserService/ListServedAreas":           true, // Served-area config (public)
 	}
 
 	cfg.Service.AdminEndpoints = map[string][]string{}

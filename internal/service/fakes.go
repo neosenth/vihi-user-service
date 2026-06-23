@@ -1556,6 +1556,18 @@ func (f *FakeProviderProfileRepo) GetByUserIDs(ctx context.Context, userIDs []uu
 	return result, nil
 }
 
+func (f *FakeProviderProfileRepo) SetAcceptingBookings(ctx context.Context, userID uuid.UUID, accepting bool) (*models.ProviderProfile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.profiles[userID]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	p.AcceptingBookings = accepting
+	p.UpdatedAt = time.Now()
+	return cloneProviderProfile(p), nil
+}
+
 func (f *FakeProviderProfileRepo) DeleteByUserID(ctx context.Context, userID uuid.UUID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1563,10 +1575,49 @@ func (f *FakeProviderProfileRepo) DeleteByUserID(ctx context.Context, userID uui
 	return nil
 }
 
+// FakeServedAreaRepo is an in-memory ServedAreaRepository for tests.
+type FakeServedAreaRepo struct {
+	mu    sync.RWMutex
+	areas []*models.ServedArea
+}
+
+func NewFakeServedAreaRepo(areas ...*models.ServedArea) *FakeServedAreaRepo {
+	return &FakeServedAreaRepo{areas: areas}
+}
+
+// NewFakeServedAreaRepoBengaluru seeds the launch served area (Bengaluru, 30km)
+// so tests can exercise serviceability without importing models/uuid.
+func NewFakeServedAreaRepoBengaluru() *FakeServedAreaRepo {
+	return NewFakeServedAreaRepo(&models.ServedArea{
+		ID:        uuid.New(),
+		City:      "Bengaluru",
+		CenterLat: 12.9716,
+		CenterLng: 77.5946,
+		RadiusKm:  30,
+		Active:    true,
+	})
+}
+
+func (f *FakeServedAreaRepo) ListActive(ctx context.Context) ([]*models.ServedArea, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var out []*models.ServedArea
+	for _, a := range f.areas {
+		if a.Active {
+			cp := *a
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
 // FakeServicePackageRepo is an in-memory ServicePackageRepository for tests.
 type FakeServicePackageRepo struct {
 	mu       sync.RWMutex
 	packages map[uuid.UUID]*models.ServicePackage
+	// Profiles, when non-nil, gates ListProvidersForSubcategory to LIVE +
+	// accepting-bookings providers (otherwise every active package is offerable).
+	Profiles map[uuid.UUID]*models.ProviderProfile
 }
 
 func NewFakeServicePackageRepo() *FakeServicePackageRepo {
@@ -1611,6 +1662,32 @@ func (f *FakeServicePackageRepo) ListByProvider(ctx context.Context, providerID 
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].CreatedAt.After(out[j].CreatedAt)
 	})
+	return out, nil
+}
+
+func (f *FakeServicePackageRepo) ListProvidersForSubcategory(ctx context.Context, subcategoryID string, capLimit int) ([]repository.ProviderOfferRow, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var out []repository.ProviderOfferRow
+	for _, p := range f.packages {
+		if p.SubcategoryID != subcategoryID || !p.Active {
+			continue
+		}
+		var profile *models.ProviderProfile
+		if f.Profiles != nil {
+			profile = f.Profiles[p.ProviderID]
+			if profile == nil || profile.Status != models.ProviderStatusLive || !profile.AcceptingBookings {
+				continue
+			}
+		} else {
+			profile = &models.ProviderProfile{UserID: p.ProviderID, Status: models.ProviderStatusLive, AcceptingBookings: true}
+		}
+		out = append(out, repository.ProviderOfferRow{Profile: profile, Package: cloneServicePackage(p)})
+		if capLimit > 0 && len(out) >= capLimit {
+			break
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Package.PriceMinor < out[j].Package.PriceMinor })
 	return out, nil
 }
 
