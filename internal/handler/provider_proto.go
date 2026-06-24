@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 
 	"vihi-user-service/internal/models"
+	"vihi-user-service/internal/repository"
 	"vihi-user-service/internal/service"
 
 	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
@@ -42,6 +43,53 @@ func providerStatusToProto(status string) userv1.ProviderStatus {
 		return userv1.ProviderStatus_PROVIDER_STATUS_SUSPENDED
 	default:
 		return userv1.ProviderStatus_PROVIDER_STATUS_UNSPECIFIED
+	}
+}
+
+// staffProviderStatusString maps the internal DB status to the staff-console
+// status string ("active" | "suspended" | "pending"). LIVE shows as active;
+// SUSPENDED stays suspended; everything else (none/onboarding) is pending.
+func staffProviderStatusString(status string) string {
+	switch status {
+	case models.ProviderStatusLive:
+		return "active"
+	case models.ProviderStatusSuspended:
+		return "suspended"
+	default:
+		return "pending"
+	}
+}
+
+// staffPayoutAccountStatusString derives a coarse payout-account status from the
+// provider's payout_ready flag. The authoritative payout-account status lives in
+// payment-service; this is a best-effort hint for the console (no cross-call).
+func staffPayoutAccountStatusString(payoutReady bool) string {
+	if payoutReady {
+		return "active"
+	}
+	return "none"
+}
+
+// toProtoStaffProviderSummary builds the staff-console provider summary from a
+// repository StaffProviderRow. avg_rating and completed_bookings_count are owned
+// by booking-service; we set avg_rating to 0 (no cross-call here) and surface the
+// completed-bookings counter mirrored onto the provider profile.
+func toProtoStaffProviderSummary(row *repository.StaffProviderRow) *userv1.StaffProviderSummary {
+	if row == nil || row.Profile == nil {
+		return nil
+	}
+	p := row.Profile
+	return &userv1.StaffProviderSummary{
+		UserId:              p.UserID.String(),
+		DisplayName:         row.DisplayName,
+		AvatarUrl:           row.AvatarURL,
+		Headline:            p.Headline,
+		CategoryIds:         append([]string(nil), p.CategoryIDs...),
+		ProviderStatus:      staffProviderStatusString(p.Status),
+		PayoutAccountStatus: staffPayoutAccountStatusString(p.PayoutReady),
+		// avg_rating lives in booking-service; do NOT cross-call here.
+		AvgRating:              0,
+		CompletedBookingsCount: p.CompletedBookingsCount,
 	}
 }
 

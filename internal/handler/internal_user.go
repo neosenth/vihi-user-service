@@ -729,6 +729,93 @@ func (h *InternalUserServiceHandler) GetProviderStorefront(
 	}), nil
 }
 
+// StaffListProviders lists/searches provider profiles for the admin moderation
+// console (service-to-service; admin-service only).
+func (h *InternalUserServiceHandler) StaffListProviders(
+	ctx context.Context,
+	req *connect.Request[userv1.StaffListProvidersRequest],
+) (*connect.Response[userv1.StaffListProvidersResponse], error) {
+	page, pageSize := h.internalPagination(req.Msg.GetPagination())
+	offset := int((page - 1) * pageSize)
+	statusFilter := staffStatusFilterToDB(req.Msg.GetStatusFilter())
+	rows, total, err := h.service.StaffListProviders(ctx, req.Msg.GetQuery(), statusFilter, int(pageSize), offset)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	out := make([]*userv1.StaffProviderSummary, 0, len(rows))
+	for i := range rows {
+		out = append(out, toProtoStaffProviderSummary(&rows[i]))
+	}
+	totalPages := int32(math.Ceil(float64(total) / float64(pageSize)))
+	return connect.NewResponse(&userv1.StaffListProvidersResponse{
+		Providers: out,
+		Pagination: &commonv1.PaginationResponse{
+			Page:        page,
+			PageSize:    pageSize,
+			TotalItems:  total,
+			TotalPages:  totalPages,
+			HasNext:     page < totalPages,
+			HasPrevious: page > 1,
+		},
+	}), nil
+}
+
+// StaffGetProvider returns one provider summary for the moderation console.
+func (h *InternalUserServiceHandler) StaffGetProvider(
+	ctx context.Context,
+	req *connect.Request[userv1.StaffGetProviderRequest],
+) (*connect.Response[userv1.StaffGetProviderResponse], error) {
+	id, err := uuid.Parse(strings.TrimSpace(req.Msg.GetUserId()))
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	row, err := h.service.StaffGetProvider(ctx, id)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	return connect.NewResponse(&userv1.StaffGetProviderResponse{
+		Provider: toProtoStaffProviderSummary(row),
+	}), nil
+}
+
+// StaffModerateProvider approves/suspends/reinstates a provider profile and
+// returns the updated summary (admin-service only).
+func (h *InternalUserServiceHandler) StaffModerateProvider(
+	ctx context.Context,
+	req *connect.Request[userv1.StaffModerateProviderRequest],
+) (*connect.Response[userv1.StaffModerateProviderResponse], error) {
+	id, err := uuid.Parse(strings.TrimSpace(req.Msg.GetUserId()))
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	row, err := h.service.StaffModerateProvider(ctx, id, req.Msg.GetAction(), req.Msg.GetReason())
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	return connect.NewResponse(&userv1.StaffModerateProviderResponse{
+		Provider: toProtoStaffProviderSummary(row),
+	}), nil
+}
+
+// staffStatusFilterToDB maps the console status filter ("active"/"suspended"/
+// "pending"; empty = all) to the DB status string the repository filters on.
+// "pending" maps to onboarding (the only non-terminal, non-live state surfaced
+// as pending). Unknown values are passed through so a typo simply matches nothing.
+func staffStatusFilterToDB(filter string) string {
+	switch strings.ToLower(strings.TrimSpace(filter)) {
+	case "":
+		return ""
+	case "active":
+		return models.ProviderStatusLive
+	case "suspended":
+		return models.ProviderStatusSuspended
+	case "pending":
+		return models.ProviderStatusOnboarding
+	default:
+		return strings.TrimSpace(filter)
+	}
+}
+
 func (h *InternalUserServiceHandler) internalPagination(p *commonv1.PaginationRequest) (int32, int32) {
 	page := int32(1)
 	pageSize := int32(h.config.Service.DefaultPageSize)

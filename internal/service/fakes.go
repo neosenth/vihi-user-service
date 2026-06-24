@@ -1580,6 +1580,62 @@ func (f *FakeProviderProfileRepo) SetAcceptingBookings(ctx context.Context, user
 	return cloneProviderProfile(p), nil
 }
 
+func (f *FakeProviderProfileRepo) UpdateStatus(ctx context.Context, userID uuid.UUID, status string) (*models.ProviderProfile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.profiles[userID]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	p.Status = status
+	p.UpdatedAt = time.Now()
+	return cloneProviderProfile(p), nil
+}
+
+func (f *FakeProviderProfileRepo) ListForStaff(ctx context.Context, query, statusFilter string, limit, offset int) ([]repository.StaffProviderRow, int64, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	q := strings.ToLower(query)
+	var matched []*models.ProviderProfile
+	for _, p := range f.profiles {
+		if statusFilter != "" && p.Status != statusFilter {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(p.Headline), q) {
+			continue
+		}
+		matched = append(matched, p)
+	}
+	// Stable order by user id so paging is deterministic in tests.
+	sort.Slice(matched, func(i, j int) bool { return matched[i].UserID.String() < matched[j].UserID.String() })
+	total := int64(len(matched))
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(matched) {
+		offset = len(matched)
+	}
+	end := len(matched)
+	if limit > 0 && offset+limit < end {
+		end = offset + limit
+	}
+	out := make([]repository.StaffProviderRow, 0, end-offset)
+	for _, p := range matched[offset:end] {
+		out = append(out, repository.StaffProviderRow{Profile: cloneProviderProfile(p)})
+	}
+	return out, total, nil
+}
+
+func (f *FakeProviderProfileRepo) GetForStaff(ctx context.Context, userID uuid.UUID) (*repository.StaffProviderRow, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	p, ok := f.profiles[userID]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	return &repository.StaffProviderRow{Profile: cloneProviderProfile(p)}, nil
+}
+
 func (f *FakeProviderProfileRepo) DeleteByUserID(ctx context.Context, userID uuid.UUID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

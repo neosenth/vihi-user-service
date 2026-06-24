@@ -371,3 +371,62 @@ func TestPurgeProviderAccountData(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, addrs)
 }
+
+func TestStaffListAndGetProvider(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+	a := seedUser(t, svc, "staff_pro_a")
+	b := seedUser(t, svc, "staff_pro_b")
+
+	_, err := svc.BecomeProvider(ctx, a.ID, ProviderProfileInput{Headline: "haircut hero"})
+	require.NoError(t, err)
+	_, err = svc.BecomeProvider(ctx, b.ID, ProviderProfileInput{Headline: "nail ninja"})
+	require.NoError(t, err)
+
+	// List all (no filter) returns both.
+	rows, total, err := svc.StaffListProviders(ctx, "", "", 10, 0)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, total)
+	assert.Len(t, rows, 2)
+
+	// Query matches on headline (case-insensitive).
+	rows, total, err = svc.StaffListProviders(ctx, "NINJA", "", 10, 0)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	require.Len(t, rows, 1)
+	assert.Equal(t, b.ID, rows[0].Profile.UserID)
+
+	// GetProvider returns one row.
+	got, err := svc.StaffGetProvider(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, a.ID, got.Profile.UserID)
+	assert.Equal(t, "haircut hero", got.Profile.Headline)
+}
+
+func TestStaffModerateProvider_StatusTransitions(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+	user := seedUser(t, svc, "staff_mod_pro")
+	_, err := svc.BecomeProvider(ctx, user.ID, ProviderProfileInput{Headline: "moderate me"})
+	require.NoError(t, err)
+
+	// approve → live
+	row, err := svc.StaffModerateProvider(ctx, user.ID, "approve", "looks good")
+	require.NoError(t, err)
+	assert.Equal(t, models.ProviderStatusLive, row.Profile.Status)
+
+	// suspend → suspended
+	row, err = svc.StaffModerateProvider(ctx, user.ID, "suspend", "policy violation")
+	require.NoError(t, err)
+	assert.Equal(t, models.ProviderStatusSuspended, row.Profile.Status)
+
+	// reinstate → live
+	row, err = svc.StaffModerateProvider(ctx, user.ID, "reinstate", "")
+	require.NoError(t, err)
+	assert.Equal(t, models.ProviderStatusLive, row.Profile.Status)
+
+	// unknown action → invalid argument
+	_, err = svc.StaffModerateProvider(ctx, user.ID, "frobnicate", "")
+	require.Error(t, err)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}

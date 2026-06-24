@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 
 	"vihi-user-service/internal/models"
 	"vihi-user-service/pkg/errutil"
@@ -12,13 +13,30 @@ import (
 	"github.com/lib/pq"
 )
 
+// StaffProviderRow pairs a provider profile with the owning user's display
+// fields, for the staff provider-moderation console (a single JOIN read).
+type StaffProviderRow struct {
+	Profile     *models.ProviderProfile
+	DisplayName string
+	AvatarURL   string
+}
+
 // ProviderProfileRepository persists provider storefront profiles.
 type ProviderProfileRepository interface {
 	Upsert(ctx context.Context, profile *models.ProviderProfile) (*models.ProviderProfile, error)
 	GetByUserID(ctx context.Context, userID uuid.UUID) (*models.ProviderProfile, error)
 	GetByUserIDs(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]*models.ProviderProfile, error)
 	SetAcceptingBookings(ctx context.Context, userID uuid.UUID, accepting bool) (*models.ProviderProfile, error)
+	UpdateStatus(ctx context.Context, userID uuid.UUID, status string) (*models.ProviderProfile, error)
 	DeleteByUserID(ctx context.Context, userID uuid.UUID) error
+	// ListForStaff returns provider profiles (joined with the owning user for
+	// display_name/avatar_url) for the moderation console, with an optional
+	// case-insensitive match on display_name/headline and an optional status
+	// filter, plus the total count for pagination.
+	ListForStaff(ctx context.Context, query, statusFilter string, limit, offset int) ([]StaffProviderRow, int64, error)
+	// GetForStaff returns one provider profile joined with the owning user's
+	// display fields.
+	GetForStaff(ctx context.Context, userID uuid.UUID) (*StaffProviderRow, error)
 }
 
 // ServicePackageRepository persists provider service packages.
@@ -141,6 +159,125 @@ func (r *providerProfileRepository) SetAcceptingBookings(ctx context.Context, us
 		return nil, err
 	}
 	return profile, nil
+}
+
+// UpdateStatus sets the provider profile's moderation status (staff action) and
+// returns the updated row.
+func (r *providerProfileRepository) UpdateStatus(ctx context.Context, userID uuid.UUID, status string) (*models.ProviderProfile, error) {
+	query := `UPDATE provider_profiles
+		SET status = $2, updated_at = CURRENT_TIMESTAMP
+		WHERE user_id = $1
+		RETURNING ` + providerProfileColumns
+	row := r.db.QueryRowContext(ctx, query, userID, status)
+	profile, err := scanProviderProfile(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errutil.ErrNotFound
+		}
+		return nil, err
+	}
+	return profile, nil
+}
+
+// staffDisplayNameExpr builds a display name from the user row: full name when
+// present, else username.
+const staffDisplayNameExpr = `COALESCE(NULLIF(TRIM(BOTH ' ' FROM CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.username, '')`
+
+func scanStaffProviderRow(scanner interface{ Scan(...any) error }) (*StaffProviderRow, error) {
+	p := &models.ProviderProfile{}
+	var categoryIDs pq.StringArray
+	var displayName string
+	var avatarURL sql.NullString
+	if err := scanner.Scan(
+		&p.UserID, &p.Status, &categoryIDs,
+		&p.ServiceAreaCity, &p.ServiceAreaCenterLat, &p.ServiceAreaCenterLng, &p.ServiceAreaRadiusKm,
+		&p.Headline, &p.BioLong, &p.PayoutReady, &p.CompletedBookingsCount, &p.AcceptingBookings,
+		&p.CreatedAt, &p.UpdatedAt,
+		&displayName, &avatarURL,
+	); err != nil {
+		return nil, err
+	}
+	p.CategoryIDs = []string(categoryIDs)
+	return &StaffProviderRow{Profile: p, DisplayName: displayName, AvatarURL: avatarURL.String}, nil
+}
+
+func (r *providerProfileRepository) ListForStaff(ctx context.Context, query, statusFilter string, limit, offset int) ([]StaffProviderRow, int64, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	// Build the shared WHERE clause + args (used by both count and page reads).
+	where := " WHERE 1=1"
+	args := []any{}
+	if statusFilter != "" {
+		args = append(args, statusFilter)
+		where += " AND pp.status = $" + strconv.Itoa(len(args))
+	}
+	if query != "" {
+		args = append(args, "%"+query+"%")
+		where += " AND (" + staffDisplayNameExpr + " ILIKE $" + strconv.Itoa(len(args)) +
+			" OR pp.headline ILIKE $" + strconv.Itoa(len(args)) + ")"
+	}
+
+	var total int64
+	countQuery := `SELECT COUNT(*) FROM provider_profiles pp JOIN users u ON u.id = pp.user_id` + where
+	if err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 {
+		return nil, 0, nil
+	}
+
+	pageArgs := append(append([]any{}, args...), limit, offset)
+	listQuery := `
+		SELECT
+			pp.user_id, pp.status, pp.category_ids,
+			pp.service_area_city, pp.service_area_center_lat, pp.service_area_center_lng, pp.service_area_radius_km,
+			pp.headline, pp.bio_long, pp.payout_ready, pp.completed_bookings_count, pp.accepting_bookings,
+			pp.created_at, pp.updated_at,
+			` + staffDisplayNameExpr + ` AS display_name, u.avatar_url
+		FROM provider_profiles pp
+		JOIN users u ON u.id = pp.user_id` + where + `
+		ORDER BY pp.created_at DESC
+		LIMIT $` + strconv.Itoa(len(pageArgs)-1) + ` OFFSET $` + strconv.Itoa(len(pageArgs))
+	rows, err := r.db.QueryContext(ctx, listQuery, pageArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []StaffProviderRow
+	for rows.Next() {
+		sr, err := scanStaffProviderRow(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, *sr)
+	}
+	return out, total, rows.Err()
+}
+
+func (r *providerProfileRepository) GetForStaff(ctx context.Context, userID uuid.UUID) (*StaffProviderRow, error) {
+	query := `
+		SELECT
+			pp.user_id, pp.status, pp.category_ids,
+			pp.service_area_city, pp.service_area_center_lat, pp.service_area_center_lng, pp.service_area_radius_km,
+			pp.headline, pp.bio_long, pp.payout_ready, pp.completed_bookings_count, pp.accepting_bookings,
+			pp.created_at, pp.updated_at,
+			` + staffDisplayNameExpr + ` AS display_name, u.avatar_url
+		FROM provider_profiles pp
+		JOIN users u ON u.id = pp.user_id
+		WHERE pp.user_id = $1`
+	row := r.db.QueryRowContext(ctx, query, userID)
+	sr, err := scanStaffProviderRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errutil.ErrNotFound
+		}
+		return nil, err
+	}
+	return sr, nil
 }
 
 func (r *providerProfileRepository) GetByUserID(ctx context.Context, userID uuid.UUID) (*models.ProviderProfile, error) {

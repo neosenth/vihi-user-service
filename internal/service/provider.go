@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"vihi-user-service/internal/models"
+	"vihi-user-service/internal/repository"
 	"vihi-user-service/pkg/errutil"
 
 	"github.com/google/uuid"
@@ -189,6 +190,60 @@ func (s *UserService) GetProviderProfiles(ctx context.Context, userIDs []uuid.UU
 		return map[uuid.UUID]*models.ProviderProfile{}
 	}
 	return profiles
+}
+
+// Staff moderation actions (admin-service only).
+const (
+	StaffProviderActionApprove   = "approve"
+	StaffProviderActionSuspend   = "suspend"
+	StaffProviderActionReinstate = "reinstate"
+)
+
+// StaffListProviders lists provider profiles for the moderation console with an
+// optional case-insensitive query (display_name/headline), an optional status
+// filter (DB status string), and pagination. Returns rows joined with the
+// owning user's display fields plus the total count.
+func (s *UserService) StaffListProviders(ctx context.Context, query, statusFilter string, limit, offset int) ([]repository.StaffProviderRow, int64, error) {
+	if s.providerProfileRepo == nil {
+		return nil, 0, errutil.NewInternalError(ctx, "provider account storage is not configured")
+	}
+	return s.providerProfileRepo.ListForStaff(ctx, strings.TrimSpace(query), strings.TrimSpace(statusFilter), limit, offset)
+}
+
+// StaffGetProvider returns one provider profile (joined with the owning user's
+// display fields) for the moderation console.
+func (s *UserService) StaffGetProvider(ctx context.Context, userID uuid.UUID) (*repository.StaffProviderRow, error) {
+	if s.providerProfileRepo == nil {
+		return nil, errutil.NewInternalError(ctx, "provider account storage is not configured")
+	}
+	return s.providerProfileRepo.GetForStaff(ctx, userID)
+}
+
+// StaffModerateProvider applies a moderation action to a provider profile:
+// approve/reinstate set status LIVE; suspend sets status SUSPENDED. The updated
+// row (joined with user display fields) is returned. The reason is not persisted
+// because provider_profiles has no moderation/audit column yet; admin-service
+// records the moderation event in its own audit log.
+func (s *UserService) StaffModerateProvider(ctx context.Context, userID uuid.UUID, action, reason string) (*repository.StaffProviderRow, error) {
+	if s.providerProfileRepo == nil {
+		return nil, errutil.NewInternalError(ctx, "provider account storage is not configured")
+	}
+	var newStatus string
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case StaffProviderActionApprove, StaffProviderActionReinstate:
+		newStatus = models.ProviderStatusLive
+	case StaffProviderActionSuspend:
+		newStatus = models.ProviderStatusSuspended
+	default:
+		return nil, errutil.NewInvalidArgumentError(ctx, "action must be approve, suspend, or reinstate", map[string]string{"action": "invalid"})
+	}
+	// reason is intentionally unused here (no moderation column); kept in the
+	// signature so admin-service can pass it through for its own audit logging.
+	_ = reason
+	if _, err := s.providerProfileRepo.UpdateStatus(ctx, userID, newStatus); err != nil {
+		return nil, err
+	}
+	return s.providerProfileRepo.GetForStaff(ctx, userID)
 }
 
 // UpsertServicePackage creates or updates a service package owned by the caller.
