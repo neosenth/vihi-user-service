@@ -66,7 +66,7 @@ var accountDeletionTaskServices = []string{
 	"video",
 	"interaction",
 	"chat",
-	"gig",
+	"booking",
 	"verification",
 	"notification",
 	"feed",

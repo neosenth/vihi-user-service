@@ -3,8 +3,6 @@ package config
 import (
 	"fmt"
 	"log"
-	"net"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -31,11 +29,6 @@ type StorageConfig struct {
 	Region    string
 	AccessKey string
 	SecretKey string
-}
-
-type GigServiceConfig struct {
-	BaseURL string
-	Timeout time.Duration
 }
 
 type ServerConfig struct {
@@ -137,7 +130,6 @@ type Config struct {
 	OTP      OTPConfig
 	NATS     NATSConfig
 	Storage  StorageConfig
-	Gig      GigServiceConfig
 	Service  ServiceConfig
 	Password PasswordConfig
 	Media    MediaConfig
@@ -259,10 +251,6 @@ func Load() *Config {
 			AccessKey: getEnv("S3_ACCESS_KEY_ID", ""),
 			SecretKey: getEnv("S3_SECRET_ACCESS_KEY", ""),
 		},
-		Gig: GigServiceConfig{
-			BaseURL: getEnv("GIG_SERVICE_URL", "http://localhost:8011"),
-			Timeout: getEnvAsDuration("GIG_SERVICE_TIMEOUT", 5*time.Second),
-		},
 		Service: ServiceConfig{
 			MaxSessionsPerUser: getEnvAsInt("MAX_SESSIONS_PER_USER", 5),
 			DefaultPageSize:    getEnvAsInt("DEFAULT_PAGE_SIZE", 10),
@@ -373,7 +361,6 @@ func Load() *Config {
 		"/user.v1.InternalUserService/GetFollowers":                true, // Followers list (e.g. notification fan-out)
 		"/user.v1.InternalUserService/GetFollowing":                true, // Following list (e.g. feed service for following feed)
 		"/user.v1.InternalUserService/BatchGetFollowRelationships": true, // Bidirectional follow-state lookup for backend surfaces
-		"/user.v1.InternalUserService/GetFeedDiscoverySettings":    true, // Nearby gig feed policy lookup
 		"/user.v1.InternalUserService/GetPresenceEntries":          true, // Raw presence lookup for backend workflows
 		"/user.v1.InternalUserService/GetBlockStatus":              true, // Canonical block-policy lookup
 		"/user.v1.InternalUserService/BatchGetBlockStatuses":       true, // Batch block-policy lookup
@@ -395,37 +382,7 @@ func Load() *Config {
 }
 
 func (c *Config) Validate() error {
-	if strings.TrimSpace(c.Gig.BaseURL) == "" {
-		return fmt.Errorf("GIG_SERVICE_URL is required")
-	}
-	parsed, err := url.ParseRequestURI(c.Gig.BaseURL)
-	if err != nil {
-		return fmt.Errorf("GIG_SERVICE_URL must be a valid URL: %w", err)
-	}
-	if c.Gig.Timeout <= 0 {
-		return fmt.Errorf("GIG_SERVICE_TIMEOUT must be positive")
-	}
-	if _, inCluster := os.LookupEnv("KUBERNETES_SERVICE_HOST"); inCluster {
-		if explicit, set := os.LookupEnv("GIG_SERVICE_URL"); !set || strings.TrimSpace(explicit) == "" {
-			return fmt.Errorf("GIG_SERVICE_URL must be explicitly set when running in Kubernetes")
-		}
-		if isLoopbackGigHost(parsed.Hostname()) {
-			return fmt.Errorf("GIG_SERVICE_URL cannot use a loopback host when running in Kubernetes")
-		}
-	}
 	return nil
-}
-
-func isLoopbackGigHost(host string) bool {
-	trimmed := strings.TrimSpace(host)
-	if trimmed == "" {
-		return false
-	}
-	if strings.EqualFold(trimmed, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(trimmed)
-	return ip != nil && ip.IsLoopback()
 }
 
 func getEnv(key, defaultValue string) string {

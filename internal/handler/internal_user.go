@@ -22,30 +22,24 @@ import (
 
 // InternalUserServiceHandler implements the InternalUserService RPC handlers.
 type InternalUserServiceHandler struct {
-	service                  *service.UserService
-	presenceService          *presence.Service
-	discoverySettingsService feedDiscoverySettingsService
-	gigClient                profileShareSummaryClient
-	config                   *config.Config
-	appPolicy                *service.AppUpdatePolicyService
+	service         *service.UserService
+	presenceService *presence.Service
+	config          *config.Config
+	appPolicy       *service.AppUpdatePolicyService
 }
 
 // NewInternalUserServiceHandler creates a new internal user service handler.
 func NewInternalUserServiceHandler(
 	svc *service.UserService,
 	presenceService *presence.Service,
-	discoverySettingsService feedDiscoverySettingsService,
-	gigClient profileShareSummaryClient,
 	cfg *config.Config,
 	appPolicy *service.AppUpdatePolicyService,
 ) *InternalUserServiceHandler {
 	return &InternalUserServiceHandler{
-		service:                  svc,
-		presenceService:          presenceService,
-		discoverySettingsService: discoverySettingsService,
-		gigClient:                gigClient,
-		config:                   cfg,
-		appPolicy:                appPolicy,
+		service:         svc,
+		presenceService: presenceService,
+		config:          cfg,
+		appPolicy:       appPolicy,
 	}
 }
 
@@ -209,7 +203,7 @@ func (h *InternalUserServiceHandler) GetProfileSharePreview(
 	ctx context.Context,
 	req *connect.Request[userv1.GetProfileSharePreviewRequest],
 ) (*connect.Response[userv1.GetProfileSharePreviewResponse], error) {
-	resp, err := buildProfileSharePreview(ctx, h.service, h.gigClient, req.Msg)
+	resp, err := buildProfileSharePreview(ctx, h.service, req.Msg)
 	if err != nil {
 		return nil, err
 	}
@@ -549,28 +543,6 @@ func (h *InternalUserServiceHandler) BatchGetFollowRelationships(
 	}
 	return connect.NewResponse(&userv1.BatchGetFollowRelationshipsResponse{
 		Relationships: out,
-	}), nil
-}
-
-// GetFeedDiscoverySettings returns nearby-gig feed settings for a target user (service-to-service only).
-func (h *InternalUserServiceHandler) GetFeedDiscoverySettings(
-	ctx context.Context,
-	req *connect.Request[userv1.InternalGetFeedDiscoverySettingsRequest],
-) (*connect.Response[userv1.GetFeedDiscoverySettingsResponse], error) {
-	discoverySettingsService, err := discoverySettingsServiceOrError(ctx, h.discoverySettingsService)
-	if err != nil {
-		return nil, err
-	}
-	userID, err := uuid.Parse(req.Msg.UserId)
-	if err != nil {
-		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
-	}
-	settings, err := discoverySettingsService.GetFeedDiscoverySettings(ctx, userID)
-	if err != nil {
-		return nil, errutil.NewInternalError(ctx, err.Error())
-	}
-	return connect.NewResponse(&userv1.GetFeedDiscoverySettingsResponse{
-		Settings: feedDiscoverySettingsToProto(settings),
 	}), nil
 }
 

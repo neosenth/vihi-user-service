@@ -68,7 +68,6 @@ func NewPublisher(servers []string, authToken, emailSubject, smsSubject, userEve
 const (
 	UserEventTypeFollowCreated            = "vihi.user.follow.created"
 	UserEventTypeUnfollowCreated          = "vihi.user.unfollow.created"
-	UserEventTypeDiscoverySettingsUpdated = "user.discovery_settings.updated"
 	UserEventTypeAccountDeletionScheduled = "vihi.user.account_deletion.scheduled"
 	UserEventTypeAccountDeletionCancelled = "vihi.user.account_deletion.cancelled"
 	UserEventTypeAccountDeletionPurge     = "vihi.user.account_deletion.purge_requested"
@@ -98,15 +97,6 @@ type UserFollowEventData struct {
 	FollowerAvatarURL   string `json:"follower_avatar_url,omitempty"`
 	Timestamp           int64  `json:"timestamp"`
 	FollowerCount       int64  `json:"follower_count,omitempty"`
-}
-
-type FeedDiscoverySettingsUpdatedEventData struct {
-	EventID            string `json:"event_id"`
-	AggregateKey       string `json:"aggregate_key"`
-	UserID             string `json:"user_id"`
-	ShowOnlyNearbyGigs bool   `json:"show_only_nearby_gigs"`
-	GigRadiusKM        int32  `json:"gig_radius_km"`
-	UpdatedAt          string `json:"updated_at"`
 }
 
 // PublishFollowEvent publishes a follow event to user.events as CloudEvents (notification service consumes by type)
@@ -207,55 +197,6 @@ func (p *Publisher) PublishUnfollowEvent(
 	}
 	if _, err := p.js.PublishMsg(msg, nats.Context(ctx)); err != nil {
 		return fmt.Errorf("publish user event: %w", err)
-	}
-	return nil
-}
-
-func (p *Publisher) PublishFeedDiscoverySettingsUpdated(
-	ctx context.Context,
-	eventID, aggregateKey, userID string,
-	showOnlyNearbyGigs bool,
-	gigRadiusKM int32,
-	updatedAt time.Time,
-) error {
-	if p.userEventSubject == "" {
-		return nil
-	}
-	now := time.Now().UTC()
-	data := FeedDiscoverySettingsUpdatedEventData{
-		EventID:            eventID,
-		AggregateKey:       aggregateKey,
-		UserID:             userID,
-		ShowOnlyNearbyGigs: showOnlyNearbyGigs,
-		GigRadiusKM:        gigRadiusKM,
-		UpdatedAt:          updatedAt.UTC().Format(time.RFC3339Nano),
-	}
-	dataBytes, err := json.Marshal(data)
-	if err != nil {
-		return fmt.Errorf("marshal discovery settings event data: %w", err)
-	}
-	ce := CloudEventEnvelope{
-		SpecVersion: "1.0",
-		Type:        UserEventTypeDiscoverySettingsUpdated,
-		Source:      UserEventSource,
-		ID:          eventID,
-		Time:        now,
-		Data:        dataBytes,
-	}
-	value, err := json.Marshal(ce)
-	if err != nil {
-		return fmt.Errorf("marshal CloudEvent: %w", err)
-	}
-	msg := &nats.Msg{
-		Subject: p.userEventSubject,
-		Data:    value,
-		Header: nats.Header{
-			"X-Message-Key": []string{aggregateKey},
-			"Nats-Msg-Id":   []string{ce.ID},
-		},
-	}
-	if _, err := p.js.PublishMsg(msg, nats.Context(ctx)); err != nil {
-		return fmt.Errorf("publish discovery settings event: %w", err)
 	}
 	return nil
 }

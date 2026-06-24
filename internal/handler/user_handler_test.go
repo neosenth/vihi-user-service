@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -12,11 +11,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	gigv1 "git.xsenth.com/neosenth/vihi-gen-go/gig/v1"
 	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
 
 	"vihi-user-service/internal/config"
-	"vihi-user-service/internal/discoverysettings"
 	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/models"
 	"vihi-user-service/internal/service"
@@ -182,9 +179,6 @@ func TestUserHandler_GetProfileSharePreview_ByUserID(t *testing.T) {
 	assert.Equal(t, "Preview User", resp.Msg.DisplayName)
 	assert.Equal(t, "Hello there", resp.Msg.Bio)
 	assert.Equal(t, "https://cdn.example.com/avatar.jpg", resp.Msg.AvatarUrl)
-	assert.Equal(t, float32(4.8), resp.Msg.AvgRating)
-	assert.Equal(t, int32(12), resp.Msg.TotalRatings)
-	assert.Equal(t, int32(10), resp.Msg.GigsCount)
 }
 
 func TestUserHandler_SearchUsers_EmptyQuery(t *testing.T) {
@@ -368,20 +362,18 @@ func TestInternalUserServiceHandler_GetProfileSharePreview_ByUsername(t *testing
 	assert.Equal(t, userID.String(), resp.Msg.UserId)
 	assert.Equal(t, "worker123", resp.Msg.Username)
 	assert.Equal(t, "worker123", resp.Msg.DisplayName)
-	assert.Equal(t, float32(4.8), resp.Msg.AvgRating)
-	assert.Equal(t, int32(10), resp.Msg.GigsCount)
 }
 
-func TestBuildProfileSharePreview_ToleratesSummaryLookupFailures(t *testing.T) {
+func TestBuildProfileSharePreview_ReturnsCoreUserFields(t *testing.T) {
 	h, userRepo := mustNewUserHandlerWithFakes(t)
 	svc := h.service
 	ctx := context.Background()
 	userID := uuid.New()
 	require.NoError(t, userRepo.Create(ctx, &models.User{
 		ID:        userID,
-		Username:  "preview-fallback",
+		Username:  "preview-core",
 		FirstName: strPtr("Preview"),
-		LastName:  strPtr("Fallback"),
+		LastName:  strPtr("Core"),
 		Role:      models.RoleUser,
 		Verified:  true,
 		CreatedAt: time.Now(),
@@ -391,18 +383,13 @@ func TestBuildProfileSharePreview_ToleratesSummaryLookupFailures(t *testing.T) {
 	resp, err := buildProfileSharePreview(
 		ctx,
 		svc,
-		flakyProfileShareSummaryClient{
-			ratingErr: errors.New("rating unavailable"),
-			gigErr:    errors.New("gigs unavailable"),
-		},
 		&userv1.GetProfileSharePreviewRequest{UserId: userID.String()},
 	)
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.Equal(t, userID.String(), resp.UserId)
-	assert.Equal(t, float32(0), resp.AvgRating)
-	assert.Equal(t, int32(0), resp.TotalRatings)
-	assert.Equal(t, int32(0), resp.GigsCount)
+	assert.Equal(t, "preview-core", resp.Username)
+	assert.Equal(t, "Preview Core", resp.DisplayName)
 }
 
 func TestInternalUserServiceHandler_SearchUsers_EmptyQuery(t *testing.T) {
@@ -504,58 +491,6 @@ func TestInternalUserServiceHandler_BatchGetFollowRelationships_ReturnsBidirecti
 	assert.True(t, byID[mutualID.String()].GetFollowsViewer())
 }
 
-func TestInternalUserServiceHandler_GetFeedDiscoverySettings_InvalidUUID(t *testing.T) {
-	ih := mustNewInternalUserHandler(t)
-	ctx := context.Background()
-
-	resp, err := ih.GetFeedDiscoverySettings(ctx, connect.NewRequest(&userv1.InternalGetFeedDiscoverySettingsRequest{
-		UserId: "bad",
-	}))
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
-}
-
-func TestInternalUserServiceHandler_GetFeedDiscoverySettings_ReturnsDefaultsWhenMissing(t *testing.T) {
-	ih, _ := mustNewInternalUserHandlerWithDiscoveryService(t, &fakeFeedDiscoverySettingsService{
-		settings: discoverysettings.Settings{
-			ShowOnlyNearbyGigs: false,
-			GigRadiusKM:        discoverysettings.DefaultGigRadiusKM,
-		},
-	})
-	ctx := context.Background()
-	userID := uuid.New()
-
-	resp, err := ih.GetFeedDiscoverySettings(ctx, connect.NewRequest(&userv1.InternalGetFeedDiscoverySettingsRequest{
-		UserId: userID.String(),
-	}))
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	require.NotNil(t, resp.Msg.Settings)
-	assert.False(t, resp.Msg.Settings.ShowOnlyNearbyGigs)
-	assert.Equal(t, discoverysettings.DefaultGigRadiusKM, resp.Msg.Settings.GigRadiusKm)
-}
-
-func TestInternalUserServiceHandler_GetFeedDiscoverySettings_ReturnsPersistedSettings(t *testing.T) {
-	ih, _ := mustNewInternalUserHandlerWithDiscoveryService(t, &fakeFeedDiscoverySettingsService{
-		settings: discoverysettings.Settings{
-			ShowOnlyNearbyGigs: true,
-			GigRadiusKM:        25,
-		},
-	})
-	ctx := context.Background()
-	userID := uuid.New()
-
-	resp, err := ih.GetFeedDiscoverySettings(ctx, connect.NewRequest(&userv1.InternalGetFeedDiscoverySettingsRequest{
-		UserId: userID.String(),
-	}))
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	require.NotNil(t, resp.Msg.Settings)
-	assert.True(t, resp.Msg.Settings.ShowOnlyNearbyGigs)
-	assert.Equal(t, int32(25), resp.Msg.Settings.GigRadiusKm)
-}
-
 func mustNewUserHandler(t *testing.T) *UserHandler {
 	h, _ := mustNewUserHandlerWithFakes(t)
 	return h
@@ -566,7 +501,7 @@ func mustNewUserHandlerWithFakes(t *testing.T) (*UserHandler, *service.FakeUserR
 	t.Helper()
 	cfg := service.DefaultTestConfig()
 	svc, userRepo := mustNewUserServiceForHandlerWithFakes(t, cfg)
-	return NewUserHandler(svc, nil, nil, fakeProfileShareSummaryClient{}, cfg, nil), userRepo
+	return NewUserHandler(svc, nil, cfg, nil), userRepo
 }
 
 func mustNewInternalUserHandler(t *testing.T) *InternalUserServiceHandler {
@@ -575,17 +510,10 @@ func mustNewInternalUserHandler(t *testing.T) *InternalUserServiceHandler {
 }
 
 func mustNewInternalUserHandlerWithFakes(t *testing.T) (*InternalUserServiceHandler, *service.FakeUserRepo) {
-	return mustNewInternalUserHandlerWithDiscoveryService(t, &fakeFeedDiscoverySettingsService{})
-}
-
-func mustNewInternalUserHandlerWithDiscoveryService(
-	t *testing.T,
-	discoveryService feedDiscoverySettingsService,
-) (*InternalUserServiceHandler, *service.FakeUserRepo) {
 	t.Helper()
 	cfg := service.DefaultTestConfig()
 	svc, userRepo := mustNewUserServiceForHandlerWithFakes(t, cfg)
-	return NewInternalUserServiceHandler(svc, nil, discoveryService, fakeProfileShareSummaryClient{}, cfg, nil), userRepo
+	return NewInternalUserServiceHandler(svc, nil, cfg, nil), userRepo
 }
 
 func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*service.UserService, *service.FakeUserRepo) {
@@ -613,43 +541,3 @@ func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*s
 }
 
 func strPtr(s string) *string { return &s }
-
-type fakeProfileShareSummaryClient struct{}
-
-type flakyProfileShareSummaryClient struct {
-	ratingErr error
-	gigErr    error
-}
-
-func (fakeProfileShareSummaryClient) GetUserRatingSummary(_ context.Context, userID uuid.UUID) (*gigv1.UserRatingSummary, error) {
-	return &gigv1.UserRatingSummary{
-		UserId:                userID.String(),
-		AvgRating:             4.8,
-		TotalRatings:          12,
-		CompletedGigsAsPro:    6,
-		CompletedGigsAsClient: 3,
-	}, nil
-}
-
-func (fakeProfileShareSummaryClient) GetUserGigSummary(_ context.Context, userID uuid.UUID) (*gigv1.UserGigSummary, error) {
-	return &gigv1.UserGigSummary{
-		UserId:                  userID.String(),
-		PostedGigsCount:         4,
-		CompletedGigsAsProCount: 6,
-		GigsCount:               10,
-	}, nil
-}
-
-func (f flakyProfileShareSummaryClient) GetUserRatingSummary(_ context.Context, userID uuid.UUID) (*gigv1.UserRatingSummary, error) {
-	if f.ratingErr != nil {
-		return nil, f.ratingErr
-	}
-	return &gigv1.UserRatingSummary{UserId: userID.String()}, nil
-}
-
-func (f flakyProfileShareSummaryClient) GetUserGigSummary(_ context.Context, userID uuid.UUID) (*gigv1.UserGigSummary, error) {
-	if f.gigErr != nil {
-		return nil, f.gigErr
-	}
-	return &gigv1.UserGigSummary{UserId: userID.String()}, nil
-}

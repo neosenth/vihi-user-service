@@ -2,11 +2,8 @@ package handler
 
 import (
 	"context"
-	"log"
 	"strings"
-	"sync"
 
-	gigv1 "git.xsenth.com/neosenth/vihi-gen-go/gig/v1"
 	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
 	"github.com/google/uuid"
 
@@ -15,48 +12,14 @@ import (
 	"vihi-user-service/pkg/errutil"
 )
 
-type profileShareSummaryClient interface {
-	GetUserRatingSummary(ctx context.Context, userID uuid.UUID) (*gigv1.UserRatingSummary, error)
-	GetUserGigSummary(ctx context.Context, userID uuid.UUID) (*gigv1.UserGigSummary, error)
-}
-
 func buildProfileSharePreview(
 	ctx context.Context,
 	svc *service.UserService,
-	gigClient profileShareSummaryClient,
 	req *userv1.GetProfileSharePreviewRequest,
 ) (*userv1.GetProfileSharePreviewResponse, error) {
 	user, err := loadProfileShareUser(ctx, svc, req)
 	if err != nil {
 		return nil, err
-	}
-
-	ratingSummary := &gigv1.UserRatingSummary{}
-	gigSummary := &gigv1.UserGigSummary{}
-	if gigClient != nil {
-		var wg sync.WaitGroup
-		var ratingErr error
-		var gigErr error
-
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			ratingSummary, ratingErr = gigClient.GetUserRatingSummary(ctx, user.ID)
-		}()
-		go func() {
-			defer wg.Done()
-			gigSummary, gigErr = gigClient.GetUserGigSummary(ctx, user.ID)
-		}()
-		wg.Wait()
-
-		if ratingErr != nil {
-			log.Printf("profile share preview: rating summary lookup failed for user %s: %v", user.ID, ratingErr)
-			ratingSummary = &gigv1.UserRatingSummary{}
-		}
-		if gigErr != nil {
-			log.Printf("profile share preview: gig summary lookup failed for user %s: %v", user.ID, gigErr)
-			gigSummary = &gigv1.UserGigSummary{UserId: user.ID.String()}
-		}
 	}
 
 	resp := &userv1.GetProfileSharePreviewResponse{
@@ -66,20 +29,12 @@ func buildProfileSharePreview(
 		Bio:           getStringValue(user.Bio),
 		AvatarUrl:     getStringValue(user.AvatarURL),
 		FollowerCount: user.FollowerCount,
-		AvgRating:     ratingSummary.GetAvgRating(),
-		TotalRatings:  ratingSummary.GetTotalRatings(),
-		GigsCount:     gigSummary.GetGigsCount(),
 	}
 
 	// Populate the shareable storefront preview when the previewed user is a provider.
 	if profile, profErr := svc.GetProviderProfile(ctx, user.ID); profErr == nil && profile != nil {
 		packages := svc.ListProviderServicePackages(ctx, user.ID)
-		storefront := toProtoProviderStorefrontPreview(user, profile, packages)
-		if storefront != nil {
-			storefront.AvgRating = ratingSummary.GetAvgRating()
-			storefront.TotalReviews = int32(ratingSummary.GetTotalRatings())
-		}
-		resp.Storefront = storefront
+		resp.Storefront = toProtoProviderStorefrontPreview(user, profile, packages)
 	}
 
 	return resp, nil

@@ -47,7 +47,7 @@ func TestAuthorizeUnary_RejectsInternalEndpointWithoutServiceHeader(t *testing.T
 				PublicEndpoints: map[string]bool{},
 				AdminEndpoints:  map[string][]string{},
 				InternalEndpoints: map[string]bool{
-					"/user.v1.InternalUserService/GetFeedDiscoverySettings": true,
+					"/user.v1.InternalUserService/GetPresenceEntries": true,
 				},
 			},
 		},
@@ -55,7 +55,7 @@ func TestAuthorizeUnary_RejectsInternalEndpointWithoutServiceHeader(t *testing.T
 
 	_, err := interceptor.authorizeUnary(
 		context.Background(),
-		"/user.v1.InternalUserService/GetFeedDiscoverySettings",
+		"/user.v1.InternalUserService/GetPresenceEntries",
 		make(http.Header),
 	)
 	if err == nil {
@@ -73,7 +73,7 @@ func TestAuthorizeUnary_RejectsGatewayHeadersOnInternalEndpoint(t *testing.T) {
 				PublicEndpoints: map[string]bool{},
 				AdminEndpoints:  map[string][]string{},
 				InternalEndpoints: map[string]bool{
-					"/user.v1.InternalUserService/GetFeedDiscoverySettings": true,
+					"/user.v1.InternalUserService/GetPresenceEntries": true,
 				},
 			},
 		},
@@ -86,7 +86,7 @@ func TestAuthorizeUnary_RejectsGatewayHeadersOnInternalEndpoint(t *testing.T) {
 
 	_, err := interceptor.authorizeUnary(
 		context.Background(),
-		"/user.v1.InternalUserService/GetFeedDiscoverySettings",
+		"/user.v1.InternalUserService/GetPresenceEntries",
 		headers,
 	)
 	if err == nil {

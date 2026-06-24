@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -25,9 +24,7 @@ import (
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 
-	"vihi-user-service/internal/client"
 	"vihi-user-service/internal/config"
-	"vihi-user-service/internal/discoverysettings"
 	"vihi-user-service/internal/handler"
 	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/presence"
@@ -136,10 +133,8 @@ func main() {
 	clientAddressRepo := repository.NewClientAddressRepository(db)
 	servedAreaRepo := repository.NewServedAreaRepository(db)
 	presenceRepo := presence.NewRepository(db)
-	discoverySettingsRepo := discoverysettings.NewRepository(db)
 	presenceHub := presence.NewHub()
 	presenceService := presence.NewService(presenceRepo, presenceHub, redisClient, cfg.Redis.KeyPrefix)
-	gigClient := client.NewGigClient(cfg.Gig.BaseURL, cfg.Gig.Timeout)
 
 	// Initialize JWT Manager
 	jwtManager := auth.NewJWTManager(cfg.Auth.JWTSecret, cfg.Auth.AccessTokenExpiry, cfg.Auth.RefreshTokenExpiry)
@@ -179,7 +174,6 @@ func main() {
 		log.Println("Successfully connected to NATS")
 	}
 	natsCancel()
-	discoverySettingsService := discoverysettings.NewService(discoverySettingsRepo, natsPublisher)
 
 	// Initialize S3 Client
 	s3Config, err := awsconfig.LoadDefaultConfig(context.TODO(),
@@ -217,7 +211,7 @@ func main() {
 		googleOAuth,
 		natsPublisher,
 		s3Client,
-		gigClient,
+		nil, // block-policy checker (gig-service marketplace removed)
 		cfg,
 	)
 	userService.SetPresenceHooks(presenceService)
@@ -254,12 +248,12 @@ func main() {
 
 	// Create Connect Handler
 	path, userH := userv1connect.NewUserServiceHandler(
-		handler.NewUserHandler(userService, presenceService, discoverySettingsService, gigClient, cfg, appPolicyService),
+		handler.NewUserHandler(userService, presenceService, cfg, appPolicyService),
 		connect.WithInterceptors(interceptors...),
 	)
 
 	// Create Internal User Service Handler (service-to-service only)
-	internalUserHandler := handler.NewInternalUserServiceHandler(userService, presenceService, discoverySettingsService, gigClient, cfg, appPolicyService)
+	internalUserHandler := handler.NewInternalUserServiceHandler(userService, presenceService, cfg, appPolicyService)
 	internalPath, internalH := userv1connect.NewInternalUserServiceHandler(
 		internalUserHandler,
 		connect.WithInterceptors(interceptors...),
@@ -395,22 +389,6 @@ func pingReady(ctx context.Context, fn func(context.Context) error) func() error
 	}
 }
 
-func checkHTTPDependency(ctx context.Context, baseURL string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/health", nil)
-	if err != nil {
-		return err
-	}
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status %d", resp.StatusCode)
-	}
-	return nil
-}
 
 func writeReadiness(w http.ResponseWriter, checks []readinessCheck) {
 	status := http.StatusOK
