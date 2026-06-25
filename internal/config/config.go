@@ -372,6 +372,12 @@ func Load() *Config {
 		"/user.v1.InternalUserService/GetUserStatsForStaff":        true, // Admin-service dashboard metrics
 		"/user.v1.InternalUserService/GetAppUpdatePolicies":        true, // Admin-service app update policy read
 		"/user.v1.InternalUserService/UpsertAppUpdatePolicy":       true, // Admin-service app update policy write
+		"/user.v1.InternalUserService/ListProvidersForService":     true, // booking-service pros discovery (ListProsForService)
+		"/user.v1.InternalUserService/GetProviderStorefront":       true, // booking-service storefront (GetProStorefront)
+		"/user.v1.InternalUserService/CheckBookingAddress":         true, // booking-service serviceability on CreateBooking
+		"/user.v1.InternalUserService/StaffListProviders":          true, // Admin-service provider moderation list
+		"/user.v1.InternalUserService/StaffGetProvider":            true, // Admin-service provider moderation detail
+		"/user.v1.InternalUserService/StaffModerateProvider":       true, // Admin-service provider moderation action
 	}
 
 	if err := cfg.Validate(); err != nil {
