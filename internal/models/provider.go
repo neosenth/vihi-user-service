@@ -71,14 +71,18 @@ type ServicePackage struct {
 // centre + radius). Booking is allowed only when an address falls inside an
 // active area.
 type ServedArea struct {
-	ID        uuid.UUID `db:"id"`
-	City      string    `db:"city"`
-	CenterLat float64   `db:"center_lat"`
-	CenterLng float64   `db:"center_lng"`
-	RadiusKm  int32     `db:"radius_km"`
-	Active    bool      `db:"active"`
-	CreatedAt time.Time `db:"created_at"`
-	UpdatedAt time.Time `db:"updated_at"`
+	ID          uuid.UUID `db:"id"`
+	City        string    `db:"city"`
+	CenterLat   float64   `db:"center_lat"`
+	CenterLng   float64   `db:"center_lng"`
+	RadiusKm    int32     `db:"radius_km"`
+	Active      bool      `db:"active"`
+	DisplayName string    `db:"display_name"`
+	ImageURL    string    `db:"image_url"`
+	Tagline     string    `db:"tagline"`
+	SortOrder   int32     `db:"sort_order"`
+	CreatedAt   time.Time `db:"created_at"`
+	UpdatedAt   time.Time `db:"updated_at"`
 }
 
 // SavedProvider is a client's bookmark of a provider.

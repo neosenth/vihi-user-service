@@ -61,6 +61,12 @@ type ServicePackageRepository interface {
 // ServedAreaRepository reads backend-controlled serviceability coverage areas.
 type ServedAreaRepository interface {
 	ListActive(ctx context.Context) ([]*models.ServedArea, error)
+	// ListAll returns every served area (active + inactive) for the admin CMS.
+	ListAll(ctx context.Context) ([]*models.ServedArea, error)
+	// Upsert creates (empty id) or updates a served area; returns the saved row.
+	Upsert(ctx context.Context, area *models.ServedArea) (*models.ServedArea, error)
+	// Deactivate flips active=false and returns the updated row.
+	Deactivate(ctx context.Context, id uuid.UUID) (*models.ServedArea, error)
 }
 
 // SavedProviderRepository persists a client's saved providers.
@@ -696,14 +702,27 @@ func NewServedAreaRepository(db *sql.DB) ServedAreaRepository {
 }
 
 const servedAreaColumns = `
-	id, city, center_lat, center_lng, radius_km, active, created_at, updated_at
+	id, city, center_lat, center_lng, radius_km, active,
+	display_name, image_url, tagline, sort_order, created_at, updated_at
 `
 
-func (r *servedAreaRepository) ListActive(ctx context.Context) ([]*models.ServedArea, error) {
-	query := `SELECT ` + servedAreaColumns + `
-		FROM served_areas
-		WHERE active = TRUE
-		ORDER BY city ASC`
+func scanServedArea(s interface{ Scan(...any) error }) (*models.ServedArea, error) {
+	a := &models.ServedArea{}
+	if err := s.Scan(
+		&a.ID, &a.City, &a.CenterLat, &a.CenterLng, &a.RadiusKm, &a.Active,
+		&a.DisplayName, &a.ImageURL, &a.Tagline, &a.SortOrder, &a.CreatedAt, &a.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func (r *servedAreaRepository) list(ctx context.Context, activeOnly bool) ([]*models.ServedArea, error) {
+	query := `SELECT ` + servedAreaColumns + ` FROM served_areas`
+	if activeOnly {
+		query += ` WHERE active = TRUE`
+	}
+	query += ` ORDER BY sort_order ASC, city ASC`
 	rows, err := r.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
@@ -711,14 +730,54 @@ func (r *servedAreaRepository) ListActive(ctx context.Context) ([]*models.Served
 	defer rows.Close()
 	var areas []*models.ServedArea
 	for rows.Next() {
-		a := &models.ServedArea{}
-		if err := rows.Scan(
-			&a.ID, &a.City, &a.CenterLat, &a.CenterLng, &a.RadiusKm, &a.Active,
-			&a.CreatedAt, &a.UpdatedAt,
-		); err != nil {
+		a, err := scanServedArea(rows)
+		if err != nil {
 			return nil, err
 		}
 		areas = append(areas, a)
 	}
 	return areas, rows.Err()
+}
+
+func (r *servedAreaRepository) ListActive(ctx context.Context) ([]*models.ServedArea, error) {
+	return r.list(ctx, true)
+}
+
+func (r *servedAreaRepository) ListAll(ctx context.Context) ([]*models.ServedArea, error) {
+	return r.list(ctx, false)
+}
+
+func (r *servedAreaRepository) Upsert(ctx context.Context, area *models.ServedArea) (*models.ServedArea, error) {
+	if area.ID == uuid.Nil {
+		area.ID = uuid.New()
+	}
+	query := `
+		INSERT INTO served_areas (
+			id, city, center_lat, center_lng, radius_km, active,
+			display_name, image_url, tagline, sort_order
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (id) DO UPDATE SET
+			city = EXCLUDED.city,
+			center_lat = EXCLUDED.center_lat,
+			center_lng = EXCLUDED.center_lng,
+			radius_km = EXCLUDED.radius_km,
+			active = EXCLUDED.active,
+			display_name = EXCLUDED.display_name,
+			image_url = EXCLUDED.image_url,
+			tagline = EXCLUDED.tagline,
+			sort_order = EXCLUDED.sort_order,
+			updated_at = CURRENT_TIMESTAMP
+		RETURNING ` + servedAreaColumns
+	row := r.db.QueryRowContext(ctx, query,
+		area.ID, area.City, area.CenterLat, area.CenterLng, area.RadiusKm, area.Active,
+		area.DisplayName, area.ImageURL, area.Tagline, area.SortOrder,
+	)
+	return scanServedArea(row)
+}
+
+func (r *servedAreaRepository) Deactivate(ctx context.Context, id uuid.UUID) (*models.ServedArea, error) {
+	query := `UPDATE served_areas SET active = FALSE, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1 RETURNING ` + servedAreaColumns
+	return scanServedArea(r.db.QueryRowContext(ctx, query, id))
 }

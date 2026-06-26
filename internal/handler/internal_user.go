@@ -905,6 +905,55 @@ func (h *InternalUserServiceHandler) StaffDeleteServicePackage(
 	return connect.NewResponse(&userv1.StaffDeleteServicePackageResponse{}), nil
 }
 
+// StaffListServedAreas returns every served area (active + inactive) for the
+// admin city-card CMS (admin-service only).
+func (h *InternalUserServiceHandler) StaffListServedAreas(
+	ctx context.Context,
+	req *connect.Request[userv1.StaffListServedAreasRequest],
+) (*connect.Response[userv1.StaffListServedAreasResponse], error) {
+	areas, err := h.service.StaffListServedAreas(ctx)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	protoAreas := make([]*userv1.ServedArea, 0, len(areas))
+	for _, a := range areas {
+		protoAreas = append(protoAreas, toProtoServedArea(a))
+	}
+	return connect.NewResponse(&userv1.StaffListServedAreasResponse{Areas: protoAreas}), nil
+}
+
+// StaffUpsertServedArea creates or updates a served area (admin city-card CMS).
+func (h *InternalUserServiceHandler) StaffUpsertServedArea(
+	ctx context.Context,
+	req *connect.Request[userv1.StaffUpsertServedAreaRequest],
+) (*connect.Response[userv1.StaffUpsertServedAreaResponse], error) {
+	in := req.Msg.GetArea()
+	if in == nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "area is required", map[string]string{"area": "required"})
+	}
+	saved, err := h.service.StaffUpsertServedArea(ctx, servedAreaFromProto(in))
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	return connect.NewResponse(&userv1.StaffUpsertServedAreaResponse{Area: toProtoServedArea(saved)}), nil
+}
+
+// StaffDeactivateServedArea flips a served area inactive (admin city-card CMS).
+func (h *InternalUserServiceHandler) StaffDeactivateServedArea(
+	ctx context.Context,
+	req *connect.Request[userv1.StaffDeactivateServedAreaRequest],
+) (*connect.Response[userv1.StaffDeactivateServedAreaResponse], error) {
+	id, err := uuid.Parse(strings.TrimSpace(req.Msg.GetId()))
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid served area id format", map[string]string{"id": "must be a valid UUID"})
+	}
+	saved, err := h.service.StaffDeactivateServedArea(ctx, id)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	return connect.NewResponse(&userv1.StaffDeactivateServedAreaResponse{Area: toProtoServedArea(saved)}), nil
+}
+
 // staffStatusFilterToDB maps the console status filter ("active"/"suspended"/
 // "pending"; empty = all) to the DB status string the repository filters on.
 // "pending" maps to onboarding (the only non-terminal, non-live state surfaced

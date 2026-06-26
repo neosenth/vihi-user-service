@@ -393,6 +393,9 @@ func Load() *Config {
 		"/user.v1.InternalUserService/StaffListProviderPackages":   true, // Admin-service provider catalogue list
 		"/user.v1.InternalUserService/StaffUpsertServicePackage":   true, // Admin-service provider catalogue upsert
 		"/user.v1.InternalUserService/StaffDeleteServicePackage":   true, // Admin-service provider catalogue delete
+		"/user.v1.InternalUserService/StaffListServedAreas":        true, // Admin-service served-area (city card) list
+		"/user.v1.InternalUserService/StaffUpsertServedArea":       true, // Admin-service served-area upsert
+		"/user.v1.InternalUserService/StaffDeactivateServedArea":   true, // Admin-service served-area deactivate
 	}
 
 	if err := cfg.Validate(); err != nil {

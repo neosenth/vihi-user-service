@@ -1685,6 +1685,48 @@ func (f *FakeServedAreaRepo) ListActive(ctx context.Context) ([]*models.ServedAr
 	return out, nil
 }
 
+func (f *FakeServedAreaRepo) ListAll(ctx context.Context) ([]*models.ServedArea, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	out := make([]*models.ServedArea, 0, len(f.areas))
+	for _, a := range f.areas {
+		cp := *a
+		out = append(out, &cp)
+	}
+	return out, nil
+}
+
+func (f *FakeServedAreaRepo) Upsert(ctx context.Context, area *models.ServedArea) (*models.ServedArea, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if area.ID == uuid.Nil {
+		area.ID = uuid.New()
+	}
+	for i, a := range f.areas {
+		if a.ID == area.ID {
+			cp := *area
+			f.areas[i] = &cp
+			return area, nil
+		}
+	}
+	cp := *area
+	f.areas = append(f.areas, &cp)
+	return area, nil
+}
+
+func (f *FakeServedAreaRepo) Deactivate(ctx context.Context, id uuid.UUID) (*models.ServedArea, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range f.areas {
+		if a.ID == id {
+			a.Active = false
+			cp := *a
+			return &cp, nil
+		}
+	}
+	return nil, errutil.ErrNotFound
+}
+
 // FakeServicePackageRepo is an in-memory ServicePackageRepository for tests.
 type FakeServicePackageRepo struct {
 	mu       sync.RWMutex

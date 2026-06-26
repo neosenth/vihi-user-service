@@ -189,12 +189,41 @@ func toProtoServedArea(a *models.ServedArea) *userv1.ServedArea {
 		return nil
 	}
 	return &userv1.ServedArea{
-		Id:        a.ID.String(),
-		City:      a.City,
-		CenterLat: a.CenterLat,
-		CenterLng: a.CenterLng,
-		RadiusKm:  a.RadiusKm,
-		Active:    a.Active,
+		Id:          a.ID.String(),
+		City:        a.City,
+		CenterLat:   a.CenterLat,
+		CenterLng:   a.CenterLng,
+		RadiusKm:    a.RadiusKm,
+		Active:      a.Active,
+		DisplayName: a.DisplayName,
+		ImageUrl:    a.ImageURL,
+		Tagline:     a.Tagline,
+		SortOrder:   a.SortOrder,
+	}
+}
+
+// servedAreaFromProto builds a model from the staff upsert proto. An empty/invalid
+// id yields uuid.Nil so the repository assigns a fresh one (create).
+func servedAreaFromProto(p *userv1.ServedArea) *models.ServedArea {
+	if p == nil {
+		return nil
+	}
+	id, _ := uuid.Parse(p.GetId())
+	display := p.GetDisplayName()
+	if display == "" {
+		display = p.GetCity()
+	}
+	return &models.ServedArea{
+		ID:          id,
+		City:        p.GetCity(),
+		CenterLat:   p.GetCenterLat(),
+		CenterLng:   p.GetCenterLng(),
+		RadiusKm:    p.GetRadiusKm(),
+		Active:      p.GetActive(),
+		DisplayName: display,
+		ImageURL:    p.GetImageUrl(),
+		Tagline:     p.GetTagline(),
+		SortOrder:   p.GetSortOrder(),
 	}
 }
 

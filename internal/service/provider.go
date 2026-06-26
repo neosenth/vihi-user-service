@@ -338,6 +338,34 @@ func (s *UserService) ListServedAreas(ctx context.Context) ([]*models.ServedArea
 	return s.servedAreaRepo.ListActive(ctx)
 }
 
+// StaffListServedAreas returns ALL served areas (active + inactive) for the
+// admin CMS.
+func (s *UserService) StaffListServedAreas(ctx context.Context) ([]*models.ServedArea, error) {
+	if s.servedAreaRepo == nil {
+		return nil, errutil.NewInternalError(ctx, "serviceability storage is not configured")
+	}
+	return s.servedAreaRepo.ListAll(ctx)
+}
+
+// StaffUpsertServedArea creates or updates a served area (admin CMS).
+func (s *UserService) StaffUpsertServedArea(ctx context.Context, area *models.ServedArea) (*models.ServedArea, error) {
+	if s.servedAreaRepo == nil {
+		return nil, errutil.NewInternalError(ctx, "serviceability storage is not configured")
+	}
+	if area == nil || strings.TrimSpace(area.City) == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "city is required", map[string]string{"city": "required"})
+	}
+	return s.servedAreaRepo.Upsert(ctx, area)
+}
+
+// StaffDeactivateServedArea flips a served area inactive (admin CMS).
+func (s *UserService) StaffDeactivateServedArea(ctx context.Context, id uuid.UUID) (*models.ServedArea, error) {
+	if s.servedAreaRepo == nil {
+		return nil, errutil.NewInternalError(ctx, "serviceability storage is not configured")
+	}
+	return s.servedAreaRepo.Deactivate(ctx, id)
+}
+
 // CheckServiceability reports whether (lat,lng) falls inside an active served
 // area, using an in-Go haversine (no PostGIS). When serviced, City/AreaID name
 // the matched area; otherwise City is the nearest area's city (best-effort) so
