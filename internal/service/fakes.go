@@ -1580,7 +1580,7 @@ func (f *FakeProviderProfileRepo) SetAcceptingBookings(ctx context.Context, user
 	return cloneProviderProfile(p), nil
 }
 
-func (f *FakeProviderProfileRepo) UpdateStatus(ctx context.Context, userID uuid.UUID, status string) (*models.ProviderProfile, error) {
+func (f *FakeProviderProfileRepo) UpdateStatus(ctx context.Context, userID uuid.UUID, status, reason string) (*models.ProviderProfile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p, ok := f.profiles[userID]
@@ -1588,7 +1588,13 @@ func (f *FakeProviderProfileRepo) UpdateStatus(ctx context.Context, userID uuid.
 		return nil, errutil.ErrNotFound
 	}
 	p.Status = status
-	p.UpdatedAt = time.Now()
+	if strings.TrimSpace(reason) != "" {
+		r := strings.TrimSpace(reason)
+		p.StatusReason = &r
+	}
+	now := time.Now()
+	p.ModeratedAt = &now
+	p.UpdatedAt = now
 	return cloneProviderProfile(p), nil
 }
 

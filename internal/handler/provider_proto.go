@@ -37,6 +37,8 @@ func providerStatusToProto(status string) userv1.ProviderStatus {
 		return userv1.ProviderStatus_PROVIDER_STATUS_NONE
 	case models.ProviderStatusOnboarding:
 		return userv1.ProviderStatus_PROVIDER_STATUS_ONBOARDING
+	case models.ProviderStatusPendingReview:
+		return userv1.ProviderStatus_PROVIDER_STATUS_PENDING_REVIEW
 	case models.ProviderStatusLive:
 		return userv1.ProviderStatus_PROVIDER_STATUS_LIVE
 	case models.ProviderStatusSuspended:
@@ -47,14 +49,21 @@ func providerStatusToProto(status string) userv1.ProviderStatus {
 }
 
 // staffProviderStatusString maps the internal DB status to the staff-console
-// status string ("active" | "suspended" | "pending"). LIVE shows as active;
-// SUSPENDED stays suspended; everything else (none/onboarding) is pending.
+// status string. The vocabulary matches the lifecycle states 1:1 so the console
+// can distinguish none/onboarding/pending/live/suspended (the approval gate
+// surfaces "pending" as a real review state, not a catch-all).
 func staffProviderStatusString(status string) string {
 	switch status {
 	case models.ProviderStatusLive:
-		return "active"
+		return "live"
 	case models.ProviderStatusSuspended:
 		return "suspended"
+	case models.ProviderStatusPendingReview:
+		return "pending"
+	case models.ProviderStatusOnboarding:
+		return "onboarding"
+	case models.ProviderStatusNone:
+		return "none"
 	default:
 		return "pending"
 	}
@@ -90,7 +99,19 @@ func toProtoStaffProviderSummary(row *repository.StaffProviderRow) *userv1.Staff
 		// avg_rating lives in booking-service; do NOT cross-call here.
 		AvgRating:              0,
 		CompletedBookingsCount: p.CompletedBookingsCount,
+		ServiceArea:            toProtoServiceArea(p),
+		BioLong:                p.BioLong,
+		AcceptingBookings:      p.AcceptingBookings,
+		StatusReason:           ptrString(p.StatusReason),
 	}
+}
+
+// ptrString safely dereferences an optional string column.
+func ptrString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func toProtoServiceArea(p *models.ProviderProfile) *userv1.ServiceArea {

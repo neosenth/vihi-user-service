@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 
 	"vihi-user-service/internal/models"
 	"vihi-user-service/pkg/errutil"
@@ -27,7 +28,7 @@ type ProviderProfileRepository interface {
 	GetByUserID(ctx context.Context, userID uuid.UUID) (*models.ProviderProfile, error)
 	GetByUserIDs(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]*models.ProviderProfile, error)
 	SetAcceptingBookings(ctx context.Context, userID uuid.UUID, accepting bool) (*models.ProviderProfile, error)
-	UpdateStatus(ctx context.Context, userID uuid.UUID, status string) (*models.ProviderProfile, error)
+	UpdateStatus(ctx context.Context, userID uuid.UUID, status, reason string) (*models.ProviderProfile, error)
 	DeleteByUserID(ctx context.Context, userID uuid.UUID) error
 	// ListForStaff returns provider profiles (joined with the owning user for
 	// display_name/avatar_url) for the moderation console, with an optional
@@ -96,6 +97,7 @@ const providerProfileColumns = `
 	user_id, status, category_ids,
 	service_area_city, service_area_center_lat, service_area_center_lng, service_area_radius_km,
 	headline, bio_long, payout_ready, completed_bookings_count, accepting_bookings,
+	status_reason, moderated_at,
 	created_at, updated_at
 `
 
@@ -106,6 +108,7 @@ func scanProviderProfile(scanner interface{ Scan(...any) error }) (*models.Provi
 		&p.UserID, &p.Status, &categoryIDs,
 		&p.ServiceAreaCity, &p.ServiceAreaCenterLat, &p.ServiceAreaCenterLng, &p.ServiceAreaRadiusKm,
 		&p.Headline, &p.BioLong, &p.PayoutReady, &p.CompletedBookingsCount, &p.AcceptingBookings,
+		&p.StatusReason, &p.ModeratedAt,
 		&p.CreatedAt, &p.UpdatedAt,
 	); err != nil {
 		return nil, err
@@ -161,14 +164,18 @@ func (r *providerProfileRepository) SetAcceptingBookings(ctx context.Context, us
 	return profile, nil
 }
 
-// UpdateStatus sets the provider profile's moderation status (staff action) and
-// returns the updated row.
-func (r *providerProfileRepository) UpdateStatus(ctx context.Context, userID uuid.UUID, status string) (*models.ProviderProfile, error) {
+// UpdateStatus sets the provider profile's moderation status (staff action),
+// records the moderation reason + timestamp, and returns the updated row.
+func (r *providerProfileRepository) UpdateStatus(ctx context.Context, userID uuid.UUID, status, reason string) (*models.ProviderProfile, error) {
+	var reasonArg any
+	if strings.TrimSpace(reason) != "" {
+		reasonArg = strings.TrimSpace(reason)
+	}
 	query := `UPDATE provider_profiles
-		SET status = $2, updated_at = CURRENT_TIMESTAMP
+		SET status = $2, status_reason = $3, moderated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
 		WHERE user_id = $1
 		RETURNING ` + providerProfileColumns
-	row := r.db.QueryRowContext(ctx, query, userID, status)
+	row := r.db.QueryRowContext(ctx, query, userID, status, reasonArg)
 	profile, err := scanProviderProfile(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -192,6 +199,7 @@ func scanStaffProviderRow(scanner interface{ Scan(...any) error }) (*StaffProvid
 		&p.UserID, &p.Status, &categoryIDs,
 		&p.ServiceAreaCity, &p.ServiceAreaCenterLat, &p.ServiceAreaCenterLng, &p.ServiceAreaRadiusKm,
 		&p.Headline, &p.BioLong, &p.PayoutReady, &p.CompletedBookingsCount, &p.AcceptingBookings,
+		&p.StatusReason, &p.ModeratedAt,
 		&p.CreatedAt, &p.UpdatedAt,
 		&displayName, &avatarURL,
 	); err != nil {
@@ -236,6 +244,7 @@ func (r *providerProfileRepository) ListForStaff(ctx context.Context, query, sta
 			pp.user_id, pp.status, pp.category_ids,
 			pp.service_area_city, pp.service_area_center_lat, pp.service_area_center_lng, pp.service_area_radius_km,
 			pp.headline, pp.bio_long, pp.payout_ready, pp.completed_bookings_count, pp.accepting_bookings,
+			pp.status_reason, pp.moderated_at,
 			pp.created_at, pp.updated_at,
 			` + staffDisplayNameExpr + ` AS display_name, u.avatar_url
 		FROM provider_profiles pp
@@ -264,6 +273,7 @@ func (r *providerProfileRepository) GetForStaff(ctx context.Context, userID uuid
 			pp.user_id, pp.status, pp.category_ids,
 			pp.service_area_city, pp.service_area_center_lat, pp.service_area_center_lng, pp.service_area_radius_km,
 			pp.headline, pp.bio_long, pp.payout_ready, pp.completed_bookings_count, pp.accepting_bookings,
+			pp.status_reason, pp.moderated_at,
 			pp.created_at, pp.updated_at,
 			` + staffDisplayNameExpr + ` AS display_name, u.avatar_url
 		FROM provider_profiles pp

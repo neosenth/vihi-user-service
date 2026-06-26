@@ -797,6 +797,25 @@ func (h *InternalUserServiceHandler) StaffModerateProvider(
 	}), nil
 }
 
+// StaffSetAcceptingBookings flips a provider's real-time availability from the
+// admin console and returns the updated summary (admin-service only).
+func (h *InternalUserServiceHandler) StaffSetAcceptingBookings(
+	ctx context.Context,
+	req *connect.Request[userv1.StaffSetAcceptingBookingsRequest],
+) (*connect.Response[userv1.StaffSetAcceptingBookingsResponse], error) {
+	id, err := uuid.Parse(strings.TrimSpace(req.Msg.GetUserId()))
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	row, err := h.service.StaffSetAcceptingBookings(ctx, id, req.Msg.GetAcceptingBookings())
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	return connect.NewResponse(&userv1.StaffSetAcceptingBookingsResponse{
+		Provider: toProtoStaffProviderSummary(row),
+	}), nil
+}
+
 // staffStatusFilterToDB maps the console status filter ("active"/"suspended"/
 // "pending"; empty = all) to the DB status string the repository filters on.
 // "pending" maps to onboarding (the only non-terminal, non-live state surfaced
@@ -805,12 +824,16 @@ func staffStatusFilterToDB(filter string) string {
 	switch strings.ToLower(strings.TrimSpace(filter)) {
 	case "":
 		return ""
-	case "active":
+	case "live", "active", "approved":
 		return models.ProviderStatusLive
 	case "suspended":
 		return models.ProviderStatusSuspended
 	case "pending":
+		return models.ProviderStatusPendingReview
+	case "onboarding":
 		return models.ProviderStatusOnboarding
+	case "none":
+		return models.ProviderStatusNone
 	default:
 		return strings.TrimSpace(filter)
 	}

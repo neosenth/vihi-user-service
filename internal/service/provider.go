@@ -51,15 +51,18 @@ func (s *UserService) requireProviderAccountDeps(ctx context.Context) error {
 	return nil
 }
 
-// deriveProviderStatus picks LIVE once the profile has at least one category and
-// a service area; otherwise ONBOARDING. SUSPENDED is preserved (only an admin
-// path would clear it).
+// deriveProviderStatus governs the provider lifecycle around the admin approval
+// gate: a complete profile (>=1 category + a service area) moves to PENDING
+// review, and only an admin StaffModerateProvider(approve) promotes it to LIVE.
+// Terminal/admin-owned states are preserved so profile edits never re-gate an
+// already-approved (LIVE) or SUSPENDED provider.
 func deriveProviderStatus(current string, profile *models.ProviderProfile) string {
-	if current == models.ProviderStatusSuspended {
-		return models.ProviderStatusSuspended
+	switch current {
+	case models.ProviderStatusSuspended, models.ProviderStatusLive:
+		return current // admin-owned: edits don't change it
 	}
 	if len(profile.CategoryIDs) > 0 && profile.HasServiceArea() {
-		return models.ProviderStatusLive
+		return models.ProviderStatusPendingReview
 	}
 	return models.ProviderStatusOnboarding
 }
@@ -220,10 +223,10 @@ func (s *UserService) StaffGetProvider(ctx context.Context, userID uuid.UUID) (*
 }
 
 // StaffModerateProvider applies a moderation action to a provider profile:
-// approve/reinstate set status LIVE; suspend sets status SUSPENDED. The updated
-// row (joined with user display fields) is returned. The reason is not persisted
-// because provider_profiles has no moderation/audit column yet; admin-service
-// records the moderation event in its own audit log.
+// approve/reinstate set status LIVE (approve clears a PENDING review; reinstate
+// un-suspends); suspend sets status SUSPENDED. The reason + timestamp are
+// persisted on the profile for the moderation audit trail; admin-service also
+// records the actor in its own audit log. The updated row is returned.
 func (s *UserService) StaffModerateProvider(ctx context.Context, userID uuid.UUID, action, reason string) (*repository.StaffProviderRow, error) {
 	if s.providerProfileRepo == nil {
 		return nil, errutil.NewInternalError(ctx, "provider account storage is not configured")
@@ -237,10 +240,19 @@ func (s *UserService) StaffModerateProvider(ctx context.Context, userID uuid.UUI
 	default:
 		return nil, errutil.NewInvalidArgumentError(ctx, "action must be approve, suspend, or reinstate", map[string]string{"action": "invalid"})
 	}
-	// reason is intentionally unused here (no moderation column); kept in the
-	// signature so admin-service can pass it through for its own audit logging.
-	_ = reason
-	if _, err := s.providerProfileRepo.UpdateStatus(ctx, userID, newStatus); err != nil {
+	if _, err := s.providerProfileRepo.UpdateStatus(ctx, userID, newStatus, reason); err != nil {
+		return nil, err
+	}
+	return s.providerProfileRepo.GetForStaff(ctx, userID)
+}
+
+// StaffSetAcceptingBookings flips a provider's real-time availability toggle from
+// the admin console (target provider, not the caller).
+func (s *UserService) StaffSetAcceptingBookings(ctx context.Context, userID uuid.UUID, accepting bool) (*repository.StaffProviderRow, error) {
+	if s.providerProfileRepo == nil {
+		return nil, errutil.NewInternalError(ctx, "provider account storage is not configured")
+	}
+	if _, err := s.providerProfileRepo.SetAcceptingBookings(ctx, userID, accepting); err != nil {
 		return nil, err
 	}
 	return s.providerProfileRepo.GetForStaff(ctx, userID)

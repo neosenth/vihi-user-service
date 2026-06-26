@@ -8,29 +8,32 @@ import (
 
 // Provider status values (mirror user.v1.ProviderStatus).
 const (
-	ProviderStatusNone       = "none"
-	ProviderStatusOnboarding = "onboarding"
-	ProviderStatusLive       = "live"
-	ProviderStatusSuspended  = "suspended"
+	ProviderStatusNone          = "none"
+	ProviderStatusOnboarding    = "onboarding"
+	ProviderStatusPendingReview = "pending" // complete + submitted; awaiting admin approval
+	ProviderStatusLive          = "live"
+	ProviderStatusSuspended     = "suspended"
 )
 
 // ProviderProfile is the public provider-storefront facet of a (dual-role)
 // account. Presence of a row marks a user as a provider.
 type ProviderProfile struct {
-	UserID                 uuid.UUID `db:"user_id"`
-	Status                 string    `db:"status"` // 'none', 'onboarding', 'live', 'suspended'
-	CategoryIDs            []string  `db:"category_ids"`
-	ServiceAreaCity        *string   `db:"service_area_city"`
-	ServiceAreaCenterLat   *float64  `db:"service_area_center_lat"`
-	ServiceAreaCenterLng   *float64  `db:"service_area_center_lng"`
-	ServiceAreaRadiusKm    *int32    `db:"service_area_radius_km"`
-	Headline               string    `db:"headline"`
-	BioLong                string    `db:"bio_long"`
-	PayoutReady            bool      `db:"payout_ready"`
-	CompletedBookingsCount int64     `db:"completed_bookings_count"`
-	AcceptingBookings      bool      `db:"accepting_bookings"`
-	CreatedAt              time.Time `db:"created_at"`
-	UpdatedAt              time.Time `db:"updated_at"`
+	UserID                 uuid.UUID  `db:"user_id"`
+	Status                 string     `db:"status"` // 'none', 'onboarding', 'live', 'suspended'
+	CategoryIDs            []string   `db:"category_ids"`
+	ServiceAreaCity        *string    `db:"service_area_city"`
+	ServiceAreaCenterLat   *float64   `db:"service_area_center_lat"`
+	ServiceAreaCenterLng   *float64   `db:"service_area_center_lng"`
+	ServiceAreaRadiusKm    *int32     `db:"service_area_radius_km"`
+	Headline               string     `db:"headline"`
+	BioLong                string     `db:"bio_long"`
+	PayoutReady            bool       `db:"payout_ready"`
+	CompletedBookingsCount int64      `db:"completed_bookings_count"`
+	AcceptingBookings      bool       `db:"accepting_bookings"`
+	StatusReason           *string    `db:"status_reason"` // last moderation reason
+	ModeratedAt            *time.Time `db:"moderated_at"`
+	CreatedAt              time.Time  `db:"created_at"`
+	UpdatedAt              time.Time  `db:"updated_at"`
 }
 
 // HasServiceArea reports whether the profile has a populated service area.
