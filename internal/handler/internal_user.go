@@ -864,6 +864,7 @@ func (h *InternalUserServiceHandler) StaffUpsertServicePackage(
 		DurationMinutes: in.GetDurationMinutes(),
 		Perks:           in.GetPerks(),
 		Active:          in.GetActive(),
+		CatalogItemID:   strPtrOrNil(in.GetCatalogItemId()),
 	}
 	if pkgID := in.GetId(); pkgID != "" {
 		parsed, parseErr := uuid.Parse(pkgID)

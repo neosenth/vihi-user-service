@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -114,6 +115,16 @@ func ptrString(s *string) string {
 	return *s
 }
 
+// strPtrOrNil returns nil for an empty string, else a pointer to it — used to
+// store optional foreign keys (e.g. catalog_item_id) as SQL NULL when unset.
+func strPtrOrNil(s string) *string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func toProtoServiceArea(p *models.ProviderProfile) *userv1.ServiceArea {
 	if p == nil || !p.HasServiceArea() {
 		return nil
@@ -168,6 +179,7 @@ func toProtoServicePackage(p *models.ServicePackage) *userv1.ServicePackage {
 		DurationMinutes: p.DurationMinutes,
 		Perks:           append([]string(nil), p.Perks...),
 		Active:          p.Active,
+		CatalogItemId:   ptrString(p.CatalogItemID),
 	}
 }
 

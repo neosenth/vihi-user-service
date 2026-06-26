@@ -343,29 +343,38 @@ func NewServicePackageRepository(db *sql.DB) ServicePackageRepository {
 
 const servicePackageColumns = `
 	id, provider_id, category_id, subcategory_id, title, description,
-	price_minor, currency, duration_minutes, perks, active, created_at, updated_at
+	price_minor, currency, duration_minutes, perks, active, catalog_item_id, created_at, updated_at
 `
 
 func scanServicePackage(scanner interface{ Scan(...any) error }) (*models.ServicePackage, error) {
 	p := &models.ServicePackage{}
 	var perks pq.StringArray
+	var catalogItemID sql.NullString
 	if err := scanner.Scan(
 		&p.ID, &p.ProviderID, &p.CategoryID, &p.SubcategoryID, &p.Title, &p.Description,
-		&p.PriceMinor, &p.Currency, &p.DurationMinutes, &perks, &p.Active, &p.CreatedAt, &p.UpdatedAt,
+		&p.PriceMinor, &p.Currency, &p.DurationMinutes, &perks, &p.Active, &catalogItemID, &p.CreatedAt, &p.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
 	p.Perks = []string(perks)
+	if catalogItemID.Valid && catalogItemID.String != "" {
+		v := catalogItemID.String
+		p.CatalogItemID = &v
+	}
 	return p, nil
 }
 
 func (r *servicePackageRepository) Upsert(ctx context.Context, pkg *models.ServicePackage) (*models.ServicePackage, error) {
+	var catalogItemID interface{}
+	if pkg.CatalogItemID != nil && *pkg.CatalogItemID != "" {
+		catalogItemID = *pkg.CatalogItemID
+	}
 	query := `
 		INSERT INTO service_packages (
 			id, provider_id, category_id, subcategory_id, title, description,
-			price_minor, currency, duration_minutes, perks, active
+			price_minor, currency, duration_minutes, perks, active, catalog_item_id
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (id) DO UPDATE SET
 			category_id = EXCLUDED.category_id,
 			subcategory_id = EXCLUDED.subcategory_id,
@@ -376,12 +385,13 @@ func (r *servicePackageRepository) Upsert(ctx context.Context, pkg *models.Servi
 			duration_minutes = EXCLUDED.duration_minutes,
 			perks = EXCLUDED.perks,
 			active = EXCLUDED.active,
+			catalog_item_id = EXCLUDED.catalog_item_id,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE service_packages.provider_id = EXCLUDED.provider_id
 		RETURNING ` + servicePackageColumns
 	row := r.db.QueryRowContext(ctx, query,
 		pkg.ID, pkg.ProviderID, pkg.CategoryID, pkg.SubcategoryID, pkg.Title, pkg.Description,
-		pkg.PriceMinor, pkg.Currency, pkg.DurationMinutes, pq.StringArray(pkg.Perks), pkg.Active,
+		pkg.PriceMinor, pkg.Currency, pkg.DurationMinutes, pq.StringArray(pkg.Perks), pkg.Active, catalogItemID,
 	)
 	saved, err := scanServicePackage(row)
 	if err != nil {

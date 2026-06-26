@@ -100,6 +100,7 @@ func (h *UserHandler) UpsertServicePackage(ctx context.Context, req *connect.Req
 		DurationMinutes: in.GetDurationMinutes(),
 		Perks:           in.GetPerks(),
 		Active:          in.GetActive(),
+		CatalogItemID:   strPtrOrNil(in.GetCatalogItemId()),
 	}
 	if id := in.GetId(); id != "" {
 		parsed, parseErr := uuid.Parse(id)

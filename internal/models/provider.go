@@ -60,8 +60,11 @@ type ServicePackage struct {
 	DurationMinutes int32     `db:"duration_minutes"`
 	Perks           []string  `db:"perks"`
 	Active          bool      `db:"active"`
-	CreatedAt       time.Time `db:"created_at"`
-	UpdatedAt       time.Time `db:"updated_at"`
+	// CatalogItemID links this package to an admin-curated booking.v1 CatalogItem
+	// (standardized package-type/combo). Nil = free-form package.
+	CatalogItemID *string   `db:"catalog_item_id"`
+	CreatedAt     time.Time `db:"created_at"`
+	UpdatedAt     time.Time `db:"updated_at"`
 }
 
 // ServedArea is a backend-controlled serviceability coverage area (a city
