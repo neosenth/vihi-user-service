@@ -100,6 +100,10 @@ type UserService struct {
 	savedProviderRepo   repository.SavedProviderRepository
 	clientAddressRepo   repository.ClientAddressRepository
 	servedAreaRepo      repository.ServedAreaRepository
+
+	// catalogResolver validates provider packages against admin-curated catalog
+	// item price caps (booking-service). Optional; nil = validation skipped.
+	catalogResolver CatalogItemResolver
 }
 
 const (

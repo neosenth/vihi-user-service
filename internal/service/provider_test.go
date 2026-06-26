@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -462,4 +463,64 @@ func TestStaffModerateProvider_StatusTransitions(t *testing.T) {
 	_, err = svc.StaffModerateProvider(ctx, user.ID, "frobnicate", "")
 	require.Error(t, err)
 	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+type fakeCatalogResolver struct {
+	items map[string]*CatalogItemCaps
+	err   error
+}
+
+func (f *fakeCatalogResolver) GetCatalogItem(_ context.Context, id string) (*CatalogItemCaps, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.items[id], nil
+}
+
+func TestUpsertServicePackage_EnforcesCatalogCaps(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+	svc.SetProviderAccountDependencies(
+		NewFakeProviderProfileRepo(), NewFakeServicePackageRepo(),
+		NewFakeSavedProviderRepo(), NewFakeClientAddressRepo(),
+	)
+	svc.SetCatalogItemResolver(&fakeCatalogResolver{items: map[string]*CatalogItemCaps{
+		"item-1": {ID: "item-1", Name: "Premium Spa", MinPriceMinor: 50000, MaxPriceMinor: 150000, DefaultDurationMinutes: 60, Active: true},
+	}})
+	provider := seedUser(t, svc, "pro_caps")
+	itemID := "item-1"
+
+	// Below the catalog minimum → rejected.
+	_, err := svc.UpsertServicePackage(ctx, provider.ID, &models.ServicePackage{
+		SubcategoryID: "sub", Title: "x", PriceMinor: 40000, Currency: "INR", DurationMinutes: 60, CatalogItemID: &itemID,
+	})
+	require.Error(t, err)
+
+	// Above the catalog maximum → rejected.
+	_, err = svc.UpsertServicePackage(ctx, provider.ID, &models.ServicePackage{
+		SubcategoryID: "sub", Title: "x", PriceMinor: 200000, Currency: "INR", DurationMinutes: 60, CatalogItemID: &itemID,
+	})
+	require.Error(t, err)
+
+	// Within caps, empty title + duration → defaulted from the catalog item.
+	saved, err := svc.UpsertServicePackage(ctx, provider.ID, &models.ServicePackage{
+		SubcategoryID: "sub", PriceMinor: 90000, Currency: "INR", CatalogItemID: &itemID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Premium Spa", saved.Title)
+	assert.EqualValues(t, 60, saved.DurationMinutes)
+
+	// Unknown catalog item → rejected.
+	bad := "does-not-exist"
+	_, err = svc.UpsertServicePackage(ctx, provider.ID, &models.ServicePackage{
+		SubcategoryID: "sub", Title: "x", PriceMinor: 90000, Currency: "INR", DurationMinutes: 60, CatalogItemID: &bad,
+	})
+	require.Error(t, err)
+
+	// Resolver error (booking unreachable) → caps advisory, package still saves.
+	svc.SetCatalogItemResolver(&fakeCatalogResolver{err: errors.New("booking down")})
+	_, err = svc.UpsertServicePackage(ctx, provider.ID, &models.ServicePackage{
+		SubcategoryID: "sub", Title: "Fallback", PriceMinor: 1, Currency: "INR", DurationMinutes: 30, CatalogItemID: &itemID,
+	})
+	require.NoError(t, err)
 }

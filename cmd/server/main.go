@@ -25,6 +25,7 @@ import (
 	"golang.org/x/net/http2/h2c"
 
 	"vihi-user-service/internal/config"
+	"vihi-user-service/internal/client"
 	"vihi-user-service/internal/handler"
 	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/presence"
@@ -218,6 +219,11 @@ func main() {
 	userService.SetSupportTicketDependencies(supportTicketRepo, supportUploadCache)
 	userService.SetProviderAccountDependencies(providerProfileRepo, servicePackageRepo, savedProviderRepo, clientAddressRepo)
 	userService.SetServiceabilityDependencies(servedAreaRepo)
+	// Catalog-item price-cap validation (provider packages → booking-service caps).
+	userService.SetCatalogItemResolver(
+		client.NewBookingCatalogClient(cfg.Clients.BookingServiceURL, cfg.Service.ServiceName, cfg.Clients.Timeout),
+	)
+	log.Printf("Booking catalog client initialized: %s", cfg.Clients.BookingServiceURL)
 
 	serviceCtx, serviceCancel := context.WithCancel(context.Background())
 	defer serviceCancel()

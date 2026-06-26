@@ -122,6 +122,12 @@ type MediaConfig struct {
 	AuthSecret string // Secret for signing media access tokens (JWT)
 }
 
+// ClientsConfig holds outbound service-client settings (service-to-service RPC).
+type ClientsConfig struct {
+	BookingServiceURL string        // booking.v1 base URL (catalog-item caps lookup)
+	Timeout           time.Duration // per-call timeout for outbound service calls
+}
+
 type Config struct {
 	Server   ServerConfig
 	Database DatabaseConfig
@@ -133,6 +139,7 @@ type Config struct {
 	Service  ServiceConfig
 	Password PasswordConfig
 	Media    MediaConfig
+	Clients  ClientsConfig
 }
 
 func Load() *Config {
@@ -273,6 +280,10 @@ func Load() *Config {
 			BucketName: getEnv("S3_MEDIA_BUCKET", "vihi-media"),
 			CDNDomain:  getEnv("MEDIA_CDN_DOMAIN", ""),
 			AuthSecret: getEnv("MEDIA_CDN_AUTH_SECRET", ""),
+		},
+		Clients: ClientsConfig{
+			BookingServiceURL: getEnv("SERVICE_URL_BOOKING", "http://booking-service:8011"),
+			Timeout:           getEnvAsDuration("BOOKING_CLIENT_TIMEOUT", 5*time.Second),
 		},
 		// Note: CORS is handled by the gateway, not individual services
 	}

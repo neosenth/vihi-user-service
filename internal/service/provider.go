@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log"
 	"math"
 	"sort"
 	"strings"
@@ -271,6 +272,34 @@ func (s *UserService) UpsertServicePackage(ctx context.Context, providerID uuid.
 	pkg.SubcategoryID = strings.TrimSpace(pkg.SubcategoryID)
 	pkg.Title = strings.TrimSpace(pkg.Title)
 	pkg.Currency = strings.TrimSpace(pkg.Currency)
+
+	// When the package is linked to an admin-curated catalog item, default its
+	// title/duration from the item and enforce the item's price caps. If
+	// booking-service is unreachable the caps are advisory (we proceed) so
+	// package management never hard-depends on booking availability.
+	if pkg.CatalogItemID != nil && *pkg.CatalogItemID != "" && s.catalogResolver != nil {
+		item, err := s.catalogResolver.GetCatalogItem(ctx, *pkg.CatalogItemID)
+		switch {
+		case err != nil:
+			log.Printf("catalog caps lookup failed for item %s: %v (proceeding, caps advisory)", *pkg.CatalogItemID, err)
+		case item == nil || !item.Active:
+			return nil, errutil.NewInvalidArgumentError(ctx, "catalog item not found or inactive", map[string]string{"catalog_item_id": "unknown or inactive"})
+		default:
+			if item.MinPriceMinor > 0 && pkg.PriceMinor < item.MinPriceMinor {
+				return nil, errutil.NewInvalidArgumentError(ctx, "price is below the catalog item minimum", map[string]string{"price_minor": "below catalog minimum"})
+			}
+			if item.MaxPriceMinor > 0 && pkg.PriceMinor > item.MaxPriceMinor {
+				return nil, errutil.NewInvalidArgumentError(ctx, "price exceeds the catalog item maximum", map[string]string{"price_minor": "above catalog maximum"})
+			}
+			if pkg.DurationMinutes <= 0 && item.DefaultDurationMinutes > 0 {
+				pkg.DurationMinutes = item.DefaultDurationMinutes
+			}
+			if pkg.Title == "" {
+				pkg.Title = item.Name
+			}
+		}
+	}
+
 	if pkg.Title == "" {
 		return nil, errutil.NewInvalidArgumentError(ctx, "title is required", map[string]string{"title": "required"})
 	}
