@@ -816,6 +816,94 @@ func (h *InternalUserServiceHandler) StaffSetAcceptingBookings(
 	}), nil
 }
 
+// StaffListProviderPackages returns all (active + inactive) service packages for
+// a target provider so admins can manage them (admin-service only).
+func (h *InternalUserServiceHandler) StaffListProviderPackages(
+	ctx context.Context,
+	req *connect.Request[userv1.StaffListProviderPackagesRequest],
+) (*connect.Response[userv1.StaffListProviderPackagesResponse], error) {
+	id, err := uuid.Parse(strings.TrimSpace(req.Msg.GetUserId()))
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	packages, err := h.service.ListMyServicePackages(ctx, id)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	protoPackages := make([]*userv1.ServicePackage, 0, len(packages))
+	for _, pkg := range packages {
+		protoPackages = append(protoPackages, toProtoServicePackage(pkg))
+	}
+	return connect.NewResponse(&userv1.StaffListProviderPackagesResponse{
+		Packages: protoPackages,
+	}), nil
+}
+
+// StaffUpsertServicePackage creates or updates a service package on behalf of a
+// target provider (admin-service only). The package's provider is forced to the
+// target user_id; the same validation as the self-service path applies.
+func (h *InternalUserServiceHandler) StaffUpsertServicePackage(
+	ctx context.Context,
+	req *connect.Request[userv1.StaffUpsertServicePackageRequest],
+) (*connect.Response[userv1.StaffUpsertServicePackageResponse], error) {
+	id, err := uuid.Parse(strings.TrimSpace(req.Msg.GetUserId()))
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	in := req.Msg.GetServicePackage()
+	if in == nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "service_package is required", map[string]string{"service_package": "required"})
+	}
+	pkg := &models.ServicePackage{
+		CategoryID:      in.GetCategoryId(),
+		SubcategoryID:   in.GetSubcategoryId(),
+		Title:           in.GetTitle(),
+		Description:     in.GetDescription(),
+		PriceMinor:      in.GetPriceMinor(),
+		Currency:        in.GetCurrency(),
+		DurationMinutes: in.GetDurationMinutes(),
+		Perks:           in.GetPerks(),
+		Active:          in.GetActive(),
+	}
+	if pkgID := in.GetId(); pkgID != "" {
+		parsed, parseErr := uuid.Parse(pkgID)
+		if parseErr != nil {
+			return nil, errutil.NewInvalidArgumentError(ctx, "invalid package id format", map[string]string{"id": "must be a valid UUID"})
+		}
+		pkg.ID = parsed
+	}
+	saved, err := h.service.UpsertServicePackage(ctx, id, pkg)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	return connect.NewResponse(&userv1.StaffUpsertServicePackageResponse{
+		ServicePackage: toProtoServicePackage(saved),
+	}), nil
+}
+
+// StaffDeleteServicePackage removes a service package from a target provider
+// (admin-service only).
+func (h *InternalUserServiceHandler) StaffDeleteServicePackage(
+	ctx context.Context,
+	req *connect.Request[userv1.StaffDeleteServicePackageRequest],
+) (*connect.Response[userv1.StaffDeleteServicePackageResponse], error) {
+	id, err := uuid.Parse(strings.TrimSpace(req.Msg.GetUserId()))
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"userId": "must be a valid UUID"})
+	}
+	if req.Msg.GetPackageId() == "" {
+		return nil, errutil.NewInvalidArgumentError(ctx, "package_id is required", map[string]string{"package_id": "required"})
+	}
+	packageID, err := uuid.Parse(req.Msg.GetPackageId())
+	if err != nil {
+		return nil, errutil.NewInvalidArgumentError(ctx, "invalid package id format", map[string]string{"package_id": "must be a valid UUID"})
+	}
+	if err := h.service.DeleteServicePackage(ctx, id, packageID); err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	return connect.NewResponse(&userv1.StaffDeleteServicePackageResponse{}), nil
+}
+
 // staffStatusFilterToDB maps the console status filter ("active"/"suspended"/
 // "pending"; empty = all) to the DB status string the repository filters on.
 // "pending" maps to onboarding (the only non-terminal, non-live state surfaced

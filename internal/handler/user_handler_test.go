@@ -541,3 +541,60 @@ func mustNewUserServiceForHandlerWithFakes(t *testing.T, cfg *config.Config) (*s
 }
 
 func strPtr(s string) *string { return &s }
+
+func TestInternalUserServiceHandler_StaffServicePackage_RoundTrip(t *testing.T) {
+	ih := mustNewInternalUserHandler(t)
+	ctx := context.Background()
+	providerID := uuid.New().String()
+
+	// Create a package on behalf of the provider.
+	upResp, err := ih.StaffUpsertServicePackage(ctx, connect.NewRequest(&userv1.StaffUpsertServicePackageRequest{
+		UserId: providerID,
+		ServicePackage: &userv1.ServicePackage{
+			SubcategoryId:   uuid.New().String(),
+			Title:           "Premium Hair Spa",
+			PriceMinor:      150000,
+			Currency:        "INR",
+			DurationMinutes: 60,
+			Active:          true,
+		},
+	}))
+	require.NoError(t, err)
+	require.NotNil(t, upResp)
+	pkgID := upResp.Msg.GetServicePackage().GetId()
+	require.NotEmpty(t, pkgID)
+	// The package is owned by the target provider, not the caller.
+	assert.Equal(t, providerID, upResp.Msg.GetServicePackage().GetProviderId())
+
+	// List returns the package for that provider.
+	listResp, err := ih.StaffListProviderPackages(ctx, connect.NewRequest(&userv1.StaffListProviderPackagesRequest{
+		UserId: providerID,
+	}))
+	require.NoError(t, err)
+	require.Len(t, listResp.Msg.GetPackages(), 1)
+	assert.Equal(t, "Premium Hair Spa", listResp.Msg.GetPackages()[0].GetTitle())
+
+	// Delete removes it.
+	_, err = ih.StaffDeleteServicePackage(ctx, connect.NewRequest(&userv1.StaffDeleteServicePackageRequest{
+		UserId:    providerID,
+		PackageId: pkgID,
+	}))
+	require.NoError(t, err)
+
+	listResp2, err := ih.StaffListProviderPackages(ctx, connect.NewRequest(&userv1.StaffListProviderPackagesRequest{
+		UserId: providerID,
+	}))
+	require.NoError(t, err)
+	assert.Empty(t, listResp2.Msg.GetPackages())
+}
+
+func TestInternalUserServiceHandler_StaffUpsertServicePackage_InvalidUUID(t *testing.T) {
+	ih := mustNewInternalUserHandler(t)
+	resp, err := ih.StaffUpsertServicePackage(context.Background(), connect.NewRequest(&userv1.StaffUpsertServicePackageRequest{
+		UserId:         "not-a-uuid",
+		ServicePackage: &userv1.ServicePackage{Title: "x"},
+	}))
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}

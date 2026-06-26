@@ -379,6 +379,9 @@ func Load() *Config {
 		"/user.v1.InternalUserService/StaffGetProvider":            true, // Admin-service provider moderation detail
 		"/user.v1.InternalUserService/StaffModerateProvider":       true, // Admin-service provider moderation action
 		"/user.v1.InternalUserService/StaffSetAcceptingBookings":   true, // Admin-service provider availability toggle
+		"/user.v1.InternalUserService/StaffListProviderPackages":   true, // Admin-service provider catalogue list
+		"/user.v1.InternalUserService/StaffUpsertServicePackage":   true, // Admin-service provider catalogue upsert
+		"/user.v1.InternalUserService/StaffDeleteServicePackage":   true, // Admin-service provider catalogue delete
 	}
 
 	if err := cfg.Validate(); err != nil {

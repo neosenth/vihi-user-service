@@ -6,6 +6,8 @@ git.xsenth.com/neosenth/vihi-gen-go v0.0.196 h1:9xsnEvVkcTA3MEXOaima9wBPQzAeLl2V
 git.xsenth.com/neosenth/vihi-gen-go v0.0.196/go.mod h1:Tv+UubQXcT2nXmIVq/Xo7QwLOTJq45eNUyTz5MRcyfc=
 git.xsenth.com/neosenth/vihi-gen-go v0.0.198 h1:2f9wB6EcqGVNB8mV3ojwq/VyWUN1j8M41w6ey+pMxGE=
 git.xsenth.com/neosenth/vihi-gen-go v0.0.198/go.mod h1:Tv+UubQXcT2nXmIVq/Xo7QwLOTJq45eNUyTz5MRcyfc=
+git.xsenth.com/neosenth/vihi-gen-go v0.0.199 h1:+xmt9AC9xrhWL7H++ktk8Ac/vVrvyUGEpkx8qOTatzw=
+git.xsenth.com/neosenth/vihi-gen-go v0.0.199/go.mod h1:Tv+UubQXcT2nXmIVq/Xo7QwLOTJq45eNUyTz5MRcyfc=
 github.com/aws/aws-sdk-go-v2 v1.41.1 h1:ABlyEARCDLN034NhxlRUSZr4l71mh+T5KAeGh6cerhU=
 github.com/aws/aws-sdk-go-v2 v1.41.1/go.mod h1:MayyLB8y+buD9hZqkCW3kX1AKq07Y5pXxtgB+rRFhz0=
 github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.4 h1:489krEF9xIGkOaaX3CE/Be2uWjiXrkCH6gUX+bZA/BU=
