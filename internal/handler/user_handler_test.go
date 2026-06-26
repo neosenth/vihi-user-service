@@ -574,6 +574,30 @@ func TestInternalUserServiceHandler_StaffServicePackage_RoundTrip(t *testing.T) 
 	require.Len(t, listResp.Msg.GetPackages(), 1)
 	assert.Equal(t, "Premium Hair Spa", listResp.Msg.GetPackages()[0].GetTitle())
 
+	// Edit the existing package by id (the ON CONFLICT update path) — price and
+	// title change, and no new row is created.
+	editResp, err := ih.StaffUpsertServicePackage(ctx, connect.NewRequest(&userv1.StaffUpsertServicePackageRequest{
+		UserId: providerID,
+		ServicePackage: &userv1.ServicePackage{
+			Id:              pkgID,
+			SubcategoryId:   upResp.Msg.GetServicePackage().GetSubcategoryId(),
+			Title:           "Premium Hair Spa (revised)",
+			PriceMinor:      180000,
+			Currency:        "INR",
+			DurationMinutes: 75,
+			Active:          true,
+		},
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, pkgID, editResp.Msg.GetServicePackage().GetId())
+	assert.Equal(t, "Premium Hair Spa (revised)", editResp.Msg.GetServicePackage().GetTitle())
+	assert.Equal(t, int64(180000), editResp.Msg.GetServicePackage().GetPriceMinor())
+	editedList, err := ih.StaffListProviderPackages(ctx, connect.NewRequest(&userv1.StaffListProviderPackagesRequest{
+		UserId: providerID,
+	}))
+	require.NoError(t, err)
+	require.Len(t, editedList.Msg.GetPackages(), 1) // edited in place, not duplicated
+
 	// Delete removes it.
 	_, err = ih.StaffDeleteServicePackage(ctx, connect.NewRequest(&userv1.StaffDeleteServicePackageRequest{
 		UserId:    providerID,
