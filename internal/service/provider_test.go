@@ -30,6 +30,8 @@ func seedUser(t *testing.T, svc *UserService, username string) *models.User {
 }
 
 func ptrF64(v float64) *float64 { return &v }
+func ptrI32(v int32) *int32     { return &v }
+func ptrStr(v string) *string   { return &v }
 
 func TestListProvidersForService_FiltersSortsAndPaginates(t *testing.T) {
 	svc := mustNewUserService(t)
@@ -64,7 +66,8 @@ func TestListProvidersForService_FiltersSortsAndPaginates(t *testing.T) {
 	seedPkg(off.ID, "salon-facial", 70000)  // not accepting → excluded
 	seedPkg(near.ID, "salon-waxing", 50000) // different subcategory → excluded
 
-	// No radius: near + far (off excluded by accepting_bookings), nearest first.
+	// Providers have no radius set → city-level fallback includes both (off is
+	// excluded by accepting_bookings), nearest first.
 	offers, total, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 0, 10, 0)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, total)
@@ -74,12 +77,12 @@ func TestListProvidersForService_FiltersSortsAndPaginates(t *testing.T) {
 	assert.Less(t, offers[0].DistanceKm, offers[1].DistanceKm)
 	assert.Equal(t, "salon-facial", offers[0].Package.SubcategoryID)
 
-	// Tight radius around the query point keeps only the near pro.
-	within, totalWithin, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 5, 10, 0)
+	// The caller's radius_km is IGNORED (coverage is per-provider now): a tight
+	// request radius still returns both.
+	both, bothTotal, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 5, 10, 0)
 	require.NoError(t, err)
-	assert.EqualValues(t, 1, totalWithin)
-	require.Len(t, within, 1)
-	assert.Equal(t, near.ID, within[0].User.ID)
+	assert.EqualValues(t, 2, bothTotal)
+	require.Len(t, both, 2)
 
 	// Pagination: total reflects all matches, page returns one.
 	page1, totalPaged, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 0, 1, 0)
@@ -87,6 +90,55 @@ func TestListProvidersForService_FiltersSortsAndPaginates(t *testing.T) {
 	assert.EqualValues(t, 2, totalPaged)
 	require.Len(t, page1, 1)
 	assert.Equal(t, near.ID, page1[0].User.ID)
+
+	// Per-provider radius IS the coverage gate: give far a tight radius that does
+	// NOT reach the query point (~53 km away) → far is excluded; near's wide
+	// radius keeps it in.
+	pkgRepo.Profiles[near.ID].ServiceAreaRadiusKm = ptrI32(25)
+	pkgRepo.Profiles[far.ID].ServiceAreaRadiusKm = ptrI32(10)
+	within, totalWithin, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 0, 10, 0)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, totalWithin)
+	require.Len(t, within, 1)
+	assert.Equal(t, near.ID, within[0].User.ID)
+}
+
+// A provider who authored a city + radius without a map pin persists a (0,0)
+// center (applyServiceArea fills all fields). The (0,0) sentinel must NOT be
+// treated as a real coordinate — otherwise the haversine gate would place them
+// ~8,700 km from every user and silently hide them. They must fall back to
+// city-level coverage with a 0 (unknown) distance.
+func TestListProvidersForService_SentinelCenterUsesCityFallback(t *testing.T) {
+	svc := mustNewUserService(t)
+	ctx := context.Background()
+
+	pkgRepo := NewFakeServicePackageRepo()
+	svc.SetProviderAccountDependencies(
+		NewFakeProviderProfileRepo(), pkgRepo,
+		NewFakeSavedProviderRepo(), NewFakeClientAddressRepo(),
+	)
+
+	cityOnly := seedUser(t, svc, "pro_city_only")
+	pkgRepo.Profiles = map[uuid.UUID]*models.ProviderProfile{
+		cityOnly.ID: {
+			UserID: cityOnly.ID, Status: models.ProviderStatusLive, AcceptingBookings: true,
+			ServiceAreaCity:      ptrStr("Bengaluru"),
+			ServiceAreaCenterLat: ptrF64(0), ServiceAreaCenterLng: ptrF64(0), // (0,0) sentinel
+			ServiceAreaRadiusKm:  ptrI32(10),
+		},
+	}
+	_, err := pkgRepo.Upsert(ctx, &models.ServicePackage{
+		ID: uuid.New(), ProviderID: cityOnly.ID, CategoryID: "salon", SubcategoryID: "salon-facial",
+		Title: "Facial", PriceMinor: 90000, Currency: "INR", DurationMinutes: 60, Active: true,
+	})
+	require.NoError(t, err)
+
+	offers, total, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 0, 10, 0)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+	require.Len(t, offers, 1)
+	assert.Equal(t, cityOnly.ID, offers[0].User.ID)
+	assert.Equal(t, 0.0, offers[0].DistanceKm, "sentinel center must not yield a garbage distance")
 }
 
 func TestBecomeProvider_FirstCallStartsOnboarding(t *testing.T) {

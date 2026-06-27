@@ -328,6 +328,9 @@ type ServiceabilityResult struct {
 	Serviced bool
 	City     string // matched area's city, else the nearest area's city
 	AreaID   string // matched ServedArea id when serviced; empty otherwise
+	// ProviderOutside is set when the city is serviced but the address falls
+	// outside the SPECIFIC provider's own service-area radius (per-provider gate).
+	ProviderOutside bool
 }
 
 // ListServedAreas returns the active serviceability coverage areas.
@@ -397,7 +400,7 @@ func (s *UserService) CheckServiceability(ctx context.Context, lat, lng float64)
 // falls in a served area, so booking-service can snapshot the address AND enforce
 // serviceability server-side on CreateBooking. Addresses without coords cannot be
 // verified and are allowed (fail-open, matching the client-side gate).
-func (s *UserService) CheckBookingAddress(ctx context.Context, userID, addressID uuid.UUID) (*models.ClientAddress, *ServiceabilityResult, error) {
+func (s *UserService) CheckBookingAddress(ctx context.Context, userID, addressID, providerID uuid.UUID) (*models.ClientAddress, *ServiceabilityResult, error) {
 	if s.clientAddressRepo == nil {
 		return nil, nil, errutil.NewInternalError(ctx, "address storage is not configured")
 	}
@@ -415,7 +418,64 @@ func (s *UserService) CheckBookingAddress(ctx context.Context, userID, addressID
 	if err != nil {
 		return nil, nil, err
 	}
+	// When a provider is specified and the city-level check passed, ALSO enforce
+	// that provider's coverage — mirroring discovery so the booking gate is never
+	// weaker: a usable radius is the hard circle gate; otherwise fall back to the
+	// provider's declared city (same as ListProvidersForService).
+	if result.Serviced && providerID != uuid.Nil {
+		if profile, pErr := s.GetProviderProfile(ctx, providerID); pErr == nil && profile != nil {
+			cLat, cLng, hasCenter := usableServiceCenter(profile)
+			radiusKm, hasRadius := usableServiceRadiusKm(profile)
+			outside := false
+			if hasCenter && hasRadius {
+				outside = haversineKm(*addr.Lat, *addr.Lng, cLat, cLng) > float64(radiusKm)
+			} else {
+				outside = !providerCoversCity(profile, result.City)
+			}
+			if outside {
+				return addr, &ServiceabilityResult{Serviced: false, City: result.City, ProviderOutside: true}, nil
+			}
+		}
+	}
 	return addr, result, nil
+}
+
+// usableServiceCenter returns the provider's service-area center, and true only
+// when it is a REAL coordinate — non-nil and not the (0,0) sentinel. applyService
+// Area persists a (0,0) center for city-only authoring (no map pin); (0,0) sits
+// off the coast of Africa and must never be treated as a real service location,
+// or the haversine gate would hide/block the provider everywhere.
+func usableServiceCenter(p *models.ProviderProfile) (lat, lng float64, ok bool) {
+	if p.ServiceAreaCenterLat == nil || p.ServiceAreaCenterLng == nil {
+		return 0, 0, false
+	}
+	lat, lng = *p.ServiceAreaCenterLat, *p.ServiceAreaCenterLng
+	if lat == 0 && lng == 0 {
+		return 0, 0, false
+	}
+	return lat, lng, true
+}
+
+// usableServiceRadiusKm returns the provider's declared radius and true only when
+// it is positive (a usable coverage gate); nil/0 means "no radius set".
+func usableServiceRadiusKm(p *models.ProviderProfile) (int32, bool) {
+	if p.ServiceAreaRadiusKm == nil || *p.ServiceAreaRadiusKm <= 0 {
+		return 0, false
+	}
+	return *p.ServiceAreaRadiusKm, true
+}
+
+// providerCoversCity is the city-level fallback for providers that lack a
+// usable service-area radius. We never hard-hide a provider we can't place: an
+// unknown user city, or a provider with no service-area city, is included.
+func providerCoversCity(p *models.ProviderProfile, userCity string) bool {
+	if userCity == "" {
+		return true
+	}
+	if p.ServiceAreaCity == nil || strings.TrimSpace(*p.ServiceAreaCity) == "" {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(*p.ServiceAreaCity), userCity)
 }
 
 // haversineKm returns the great-circle distance between two lat/lng points (km).
@@ -467,6 +527,16 @@ func (s *UserService) ListProvidersForService(ctx context.Context, subcategoryID
 		return nil, 0, err
 	}
 	hasGeo := lat != 0 || lng != 0
+	// Coverage is keyed off each PROVIDER's own declared radius (not the caller's
+	// requested radiusKm, which is kept only for back-compat). Resolve the user's
+	// served city once so providers WITHOUT a usable radius can fall back to
+	// city-level membership instead of being silently hidden.
+	userCity := ""
+	if hasGeo {
+		if sv, sErr := s.CheckServiceability(ctx, lat, lng); sErr == nil && sv != nil {
+			userCity = strings.TrimSpace(sv.City)
+		}
+	}
 	type cand struct {
 		profile *models.ProviderProfile
 		pkg     *models.ServicePackage
@@ -474,14 +544,26 @@ func (s *UserService) ListProvidersForService(ctx context.Context, subcategoryID
 	}
 	cands := make([]cand, 0, len(rows))
 	for _, r := range rows {
+		p := r.Profile
 		dist := 0.0
-		if hasGeo && r.Profile.ServiceAreaCenterLat != nil && r.Profile.ServiceAreaCenterLng != nil {
-			dist = haversineKm(lat, lng, *r.Profile.ServiceAreaCenterLat, *r.Profile.ServiceAreaCenterLng)
-			if radiusKm > 0 && dist > float64(radiusKm) {
+		if hasGeo {
+			cLat, cLng, hasCenter := usableServiceCenter(p)
+			radiusKm, hasRadius := usableServiceRadiusKm(p)
+			if hasCenter {
+				dist = haversineKm(lat, lng, cLat, cLng)
+			}
+			if hasCenter && hasRadius {
+				// Provider has a real center + usable radius → include iff inside it.
+				if dist > float64(radiusKm) {
+					continue
+				}
+			} else if !providerCoversCity(p, userCity) {
+				// No usable radius (or no real pin) → city fallback (never hide what
+				// we can't place). dist stays 0 → "distance unknown", not 8,000 km.
 				continue
 			}
 		}
-		cands = append(cands, cand{profile: r.Profile, pkg: r.Package, dist: dist})
+		cands = append(cands, cand{profile: p, pkg: r.Package, dist: dist})
 	}
 	if hasGeo {
 		sort.SliceStable(cands, func(i, j int) bool { return cands[i].dist < cands[j].dist })

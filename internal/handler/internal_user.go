@@ -683,7 +683,15 @@ func (h *InternalUserServiceHandler) CheckBookingAddress(
 	if err != nil {
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid address id format", map[string]string{"addressId": "must be a valid UUID"})
 	}
-	addr, result, err := h.service.CheckBookingAddress(ctx, userID, addressID)
+	// provider_id is optional; when present we ALSO enforce that provider's radius.
+	providerID := uuid.Nil
+	if pid := strings.TrimSpace(req.Msg.GetProviderId()); pid != "" {
+		providerID, err = uuid.Parse(pid)
+		if err != nil {
+			return nil, errutil.NewInvalidArgumentError(ctx, "invalid provider id format", map[string]string{"providerId": "must be a valid UUID"})
+		}
+	}
+	addr, result, err := h.service.CheckBookingAddress(ctx, userID, addressID, providerID)
 	if err != nil {
 		return nil, errutil.NewConnectError(ctx, err)
 	}
@@ -694,9 +702,12 @@ func (h *InternalUserServiceHandler) CheckBookingAddress(
 		AreaId:   result.AreaID,
 	}
 	if !result.Serviced {
-		if result.City != "" {
+		switch {
+		case result.ProviderOutside:
+			resp.Message = "This professional doesn't cover this address"
+		case result.City != "":
 			resp.Message = "We're not in " + result.City + " yet"
-		} else {
+		default:
 			resp.Message = "We're not in your area yet"
 		}
 	}
