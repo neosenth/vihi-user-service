@@ -159,6 +159,8 @@ func toProtoProviderProfile(p *models.ProviderProfile) *userv1.ProviderProfile {
 		PayoutReady:            p.PayoutReady,
 		CompletedBookingsCount: p.CompletedBookingsCount,
 		AcceptingBookings:      p.AcceptingBookings,
+		// Verified mirrors LIVE (approved/published) for now; tie to KYC later.
+		Verified: p.Status == models.ProviderStatusLive,
 	}
 }
 

@@ -668,6 +668,38 @@ func (h *InternalUserServiceHandler) ListProvidersForService(
 	}), nil
 }
 
+// ListNearbyProviders returns LIVE providers near a point (service-agnostic) for
+// the Home "Top pros near you" rail. booking-service layers ratings + completed
+// jobs and resolves subcategory ids to display names.
+func (h *InternalUserServiceHandler) ListNearbyProviders(
+	ctx context.Context,
+	req *connect.Request[userv1.ListNearbyProvidersRequest],
+) (*connect.Response[userv1.ListNearbyProvidersResponse], error) {
+	results, err := h.service.ListNearbyProviders(
+		ctx, req.Msg.GetLat(), req.Msg.GetLng(), int(req.Msg.GetRadiusKm()), int(req.Msg.GetLimit()),
+	)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	users := make([]*models.User, len(results))
+	protoUsers := make([]*userv1.PublicUser, len(results))
+	for i, r := range results {
+		users[i] = r.User
+		protoUsers[i] = toPublicUser(r.User)
+	}
+	populatePublicUserProviderProfiles(ctx, h.service, users, protoUsers)
+	out := make([]*userv1.NearbyProvider, len(results))
+	for i, r := range results {
+		out[i] = &userv1.NearbyProvider{
+			Provider:          protoUsers[i],
+			DistanceKm:        r.DistanceKm,
+			TopServiceNames:   r.ServiceNames,
+			TopSubcategoryIds: r.SubcategoryIDs,
+		}
+	}
+	return connect.NewResponse(&userv1.ListNearbyProvidersResponse{Providers: out}), nil
+}
+
 // CheckBookingAddress resolves a client's saved address and reports whether it
 // is serviceable, so booking-service can snapshot the address + enforce
 // serviceability server-side on CreateBooking (service-to-service).

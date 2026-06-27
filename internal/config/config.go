@@ -384,6 +384,7 @@ func Load() *Config {
 		"/user.v1.InternalUserService/GetAppUpdatePolicies":        true, // Admin-service app update policy read
 		"/user.v1.InternalUserService/UpsertAppUpdatePolicy":       true, // Admin-service app update policy write
 		"/user.v1.InternalUserService/ListProvidersForService":     true, // booking-service pros discovery (ListProsForService)
+		"/user.v1.InternalUserService/ListNearbyProviders":         true, // booking-service home "Top pros near you" rail (ListTopPros)
 		"/user.v1.InternalUserService/GetProviderStorefront":       true, // booking-service storefront (GetProStorefront)
 		"/user.v1.InternalUserService/CheckBookingAddress":         true, // booking-service serviceability on CreateBooking
 		"/user.v1.InternalUserService/StaffListProviders":          true, // Admin-service provider moderation list

@@ -1807,6 +1807,47 @@ func (f *FakeServicePackageRepo) ListProvidersForSubcategory(ctx context.Context
 	return out, nil
 }
 
+func (f *FakeServicePackageRepo) ListLiveProvidersWithServices(ctx context.Context, capLimit int) ([]repository.NearbyProviderRow, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	byProvider := map[uuid.UUID]*repository.NearbyProviderRow{}
+	order := []uuid.UUID{}
+	for _, p := range f.packages {
+		if !p.Active {
+			continue
+		}
+		var profile *models.ProviderProfile
+		if f.Profiles != nil {
+			profile = f.Profiles[p.ProviderID]
+			if profile == nil || profile.Status != models.ProviderStatusLive || !profile.AcceptingBookings {
+				continue
+			}
+		} else {
+			profile = &models.ProviderProfile{UserID: p.ProviderID, Status: models.ProviderStatusLive, AcceptingBookings: true}
+		}
+		row, ok := byProvider[p.ProviderID]
+		if !ok {
+			row = &repository.NearbyProviderRow{Profile: profile}
+			byProvider[p.ProviderID] = row
+			order = append(order, p.ProviderID)
+		}
+		if p.Title != "" {
+			row.ServiceTitles = append(row.ServiceTitles, p.Title)
+		}
+		if p.SubcategoryID != "" {
+			row.SubcategoryIDs = append(row.SubcategoryIDs, p.SubcategoryID)
+		}
+	}
+	var out []repository.NearbyProviderRow
+	for _, id := range order {
+		out = append(out, *byProvider[id])
+		if capLimit > 0 && len(out) >= capLimit {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (f *FakeServicePackageRepo) Delete(ctx context.Context, providerID, packageID uuid.UUID) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

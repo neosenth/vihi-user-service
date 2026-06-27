@@ -48,12 +48,25 @@ type ProviderOfferRow struct {
 	Package *models.ServicePackage
 }
 
+// NearbyProviderRow is a LIVE, booking-accepting provider plus the distinct
+// titles + subcategory ids of their active packages — for the service-agnostic
+// "Top pros near you" home rail.
+type NearbyProviderRow struct {
+	Profile        *models.ProviderProfile
+	ServiceTitles  []string
+	SubcategoryIDs []string
+}
+
 type ServicePackageRepository interface {
 	Upsert(ctx context.Context, pkg *models.ServicePackage) (*models.ServicePackage, error)
 	ListByProvider(ctx context.Context, providerID uuid.UUID) ([]*models.ServicePackage, error)
 	// ListProvidersForSubcategory returns LIVE, booking-accepting providers with an
 	// active package for the subcategory (cheapest first, capLimit rows max).
 	ListProvidersForSubcategory(ctx context.Context, subcategoryID string, capLimit int) ([]ProviderOfferRow, error)
+	// ListLiveProvidersWithServices returns LIVE, booking-accepting providers who
+	// have at least one active package, each with their distinct active package
+	// titles + subcategory ids (capLimit rows max, most-completed first).
+	ListLiveProvidersWithServices(ctx context.Context, capLimit int) ([]NearbyProviderRow, error)
 	Delete(ctx context.Context, providerID, packageID uuid.UUID) error
 	DeleteByProvider(ctx context.Context, providerID uuid.UUID) error
 }
@@ -473,6 +486,57 @@ func (r *servicePackageRepository) ListProvidersForSubcategory(ctx context.Conte
 		p.CategoryIDs = []string(categoryIDs)
 		pkg.Perks = []string(perks)
 		out = append(out, ProviderOfferRow{Profile: p, Package: pkg})
+	}
+	return out, rows.Err()
+}
+
+func (r *servicePackageRepository) ListLiveProvidersWithServices(ctx context.Context, capLimit int) ([]NearbyProviderRow, error) {
+	if capLimit <= 0 {
+		capLimit = 500
+	}
+	query := `
+		SELECT
+			pp.user_id, pp.status, pp.category_ids,
+			pp.service_area_city, pp.service_area_center_lat, pp.service_area_center_lng, pp.service_area_radius_km,
+			pp.headline, pp.bio_long, pp.payout_ready, pp.completed_bookings_count, pp.accepting_bookings,
+			pp.created_at, pp.updated_at,
+			COALESCE(array_agg(DISTINCT sp.title) FILTER (WHERE sp.title <> ''), '{}') AS titles,
+			COALESCE(array_agg(DISTINCT sp.subcategory_id) FILTER (WHERE sp.subcategory_id <> ''), '{}') AS subcats
+		FROM provider_profiles pp
+		JOIN service_packages sp ON sp.provider_id = pp.user_id AND sp.active = TRUE
+		WHERE pp.status = $1 AND pp.accepting_bookings = TRUE
+		GROUP BY pp.user_id, pp.status, pp.category_ids,
+			pp.service_area_city, pp.service_area_center_lat, pp.service_area_center_lng, pp.service_area_radius_km,
+			pp.headline, pp.bio_long, pp.payout_ready, pp.completed_bookings_count, pp.accepting_bookings,
+			pp.created_at, pp.updated_at
+		ORDER BY pp.completed_bookings_count DESC
+		LIMIT $2`
+	rows, err := r.db.QueryContext(ctx, query, models.ProviderStatusLive, capLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []NearbyProviderRow
+	for rows.Next() {
+		p := &models.ProviderProfile{}
+		var categoryIDs pq.StringArray
+		var titles pq.StringArray
+		var subcats pq.StringArray
+		if err := rows.Scan(
+			&p.UserID, &p.Status, &categoryIDs,
+			&p.ServiceAreaCity, &p.ServiceAreaCenterLat, &p.ServiceAreaCenterLng, &p.ServiceAreaRadiusKm,
+			&p.Headline, &p.BioLong, &p.PayoutReady, &p.CompletedBookingsCount, &p.AcceptingBookings,
+			&p.CreatedAt, &p.UpdatedAt,
+			&titles, &subcats,
+		); err != nil {
+			return nil, err
+		}
+		p.CategoryIDs = []string(categoryIDs)
+		out = append(out, NearbyProviderRow{
+			Profile:        p,
+			ServiceTitles:  []string(titles),
+			SubcategoryIDs: []string(subcats),
+		})
 	}
 	return out, rows.Err()
 }

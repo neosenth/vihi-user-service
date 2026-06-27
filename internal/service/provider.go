@@ -599,6 +599,113 @@ func (s *UserService) ListProvidersForService(ctx context.Context, subcategoryID
 	return offers, total, nil
 }
 
+// NearbyProviderResult is a LIVE provider near the query point, with their
+// distinct active service titles + subcategory ids. Built by
+// [UserService.ListNearbyProviders] for the "Top pros near you" home rail.
+type NearbyProviderResult struct {
+	User           *models.User
+	DistanceKm     float64
+	ServiceNames   []string
+	SubcategoryIDs []string
+}
+
+const (
+	nearbyProvidersDefaultLimit = 12
+	nearbyProvidersMaxLimit     = 50
+	topServicesCap              = 4 // distinct names/ids surfaced per pro
+)
+
+// ListNearbyProviders returns LIVE, booking-accepting providers near a point,
+// regardless of subcategory, ranked by distance (when geo supplied). Mirrors the
+// radius/city coverage rules of ListProvidersForService.
+func (s *UserService) ListNearbyProviders(ctx context.Context, lat, lng float64, radiusKm, limit int) ([]*NearbyProviderResult, error) {
+	if err := s.requireProviderAccountDeps(ctx); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > nearbyProvidersMaxLimit {
+		limit = nearbyProvidersDefaultLimit
+	}
+	rows, err := s.servicePackageRepo.ListLiveProvidersWithServices(ctx, providerOfferQueryCap)
+	if err != nil {
+		return nil, err
+	}
+	hasGeo := lat != 0 || lng != 0
+	userCity := ""
+	if hasGeo {
+		if sv, sErr := s.CheckServiceability(ctx, lat, lng); sErr == nil && sv != nil {
+			userCity = strings.TrimSpace(sv.City)
+		}
+	}
+	type cand struct {
+		row  repository.NearbyProviderRow
+		dist float64
+	}
+	cands := make([]cand, 0, len(rows))
+	for _, r := range rows {
+		p := r.Profile
+		dist := 0.0
+		if hasGeo {
+			cLat, cLng, hasCenter := usableServiceCenter(p)
+			rad, hasRadius := usableServiceRadiusKm(p)
+			if hasCenter {
+				dist = haversineKm(lat, lng, cLat, cLng)
+			}
+			if hasCenter && hasRadius {
+				if dist > float64(rad) {
+					continue
+				}
+			} else if !providerCoversCity(p, userCity) {
+				continue
+			}
+		}
+		cands = append(cands, cand{row: r, dist: dist})
+	}
+	if hasGeo {
+		sort.SliceStable(cands, func(i, j int) bool { return cands[i].dist < cands[j].dist })
+	}
+	if len(cands) > limit {
+		cands = cands[:limit]
+	}
+	ids := make([]uuid.UUID, 0, len(cands))
+	for _, c := range cands {
+		ids = append(ids, c.row.Profile.UserID)
+	}
+	users, err := s.userRepo.GetByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*NearbyProviderResult, 0, len(cands))
+	for _, c := range cands {
+		u, ok := users[c.row.Profile.UserID]
+		if !ok {
+			continue
+		}
+		out = append(out, &NearbyProviderResult{
+			User:           u,
+			DistanceKm:     c.dist,
+			ServiceNames:   capStrings(c.row.ServiceTitles, topServicesCap),
+			SubcategoryIDs: capStrings(c.row.SubcategoryIDs, topServicesCap),
+		})
+	}
+	return out, nil
+}
+
+// capStrings returns at most n non-empty trimmed strings, order-preserving.
+func capStrings(in []string, n int) []string {
+	out := make([]string, 0, n)
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		out = append(out, s)
+		if len(out) >= n {
+			break
+		}
+	}
+	return out
+}
+
 // GetProviderStorefront returns a provider's public user + active service
 // packages for the storefront (booking-service adds ratings/reviews).
 func (s *UserService) GetProviderStorefront(ctx context.Context, providerID uuid.UUID) (*models.User, []*models.ServicePackage, error) {
