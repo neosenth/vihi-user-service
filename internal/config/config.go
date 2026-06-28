@@ -357,6 +357,7 @@ func Load() *Config {
 		"/user.v1.UserService/GetAppConfig":              true, // App update policy (public, pre-login)
 		"/user.v1.UserService/CheckServiceability":       true, // Coverage check (app open / address change, pre-login OK)
 		"/user.v1.UserService/ListServedAreas":           true, // Served-area config (public)
+		"/user.v1.UserService/IssueGuestMediaToken":      true, // Guest CDN media token (anonymous HLS playback)
 	}
 
 	cfg.Service.AdminEndpoints = map[string][]string{}

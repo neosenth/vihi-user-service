@@ -56,6 +56,29 @@ func (h *UserHandler) GetAppConfig(ctx context.Context, req *connect.Request[use
 	return connect.NewResponse(resp), nil
 }
 
+// IssueGuestMediaToken mints a short-TTL anonymous CDN media token so a guest
+// (no account) can play public HLS — e.g. the Takes preview. PUBLIC endpoint.
+// The token has no identity claims (the CDN worker checks signature + expiry
+// only), so issuing it without auth is safe. Returned in the body AND mirrored
+// as a Set-Cookie so the existing client cookie-harvest path picks it up too.
+func (h *UserHandler) IssueGuestMediaToken(ctx context.Context, req *connect.Request[userv1.IssueGuestMediaTokenRequest]) (*connect.Response[userv1.IssueGuestMediaTokenResponse], error) {
+	token, exp, err := h.service.GenerateMediaTokenTTL(service.GuestMediaTokenTTL)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+	resp := connect.NewResponse(&userv1.IssueGuestMediaTokenResponse{
+		Token:     token,
+		ExpiresAt: exp,
+	})
+	if token != "" {
+		resp.Header().Set("Set-Cookie", fmt.Sprintf(
+			"vihi_media_token=%s; Path=/; Max-Age=%d; Secure; SameSite=None",
+			token, int(service.GuestMediaTokenTTL.Seconds()),
+		))
+	}
+	return resp, nil
+}
+
 // setMediaTokenCookie generates a fresh media CDN JWT and attaches it as a
 // Set-Cookie header on the given ConnectRPC response. Errors are silently
 // ignored so callers are never blocked by token generation failures.
