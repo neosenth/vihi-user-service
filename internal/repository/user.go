@@ -71,7 +71,7 @@ var accountDeletionTaskServices = []string{
 	"notification",
 	"feed",
 	"search",
-	"share_link",
+	"link_service",
 	"ai",
 	"localization",
 }
