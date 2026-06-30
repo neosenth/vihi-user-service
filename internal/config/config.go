@@ -124,8 +124,9 @@ type MediaConfig struct {
 
 // ClientsConfig holds outbound service-client settings (service-to-service RPC).
 type ClientsConfig struct {
-	BookingServiceURL string        // booking.v1 base URL (catalog-item caps lookup)
-	Timeout           time.Duration // per-call timeout for outbound service calls
+	BookingServiceURL      string        // booking.v1 base URL (catalog-item caps lookup)
+	VerificationServiceURL string        // verification.v1 base URL (provider-onboarding identity gate)
+	Timeout                time.Duration // per-call timeout for outbound service calls
 }
 
 type Config struct {
@@ -282,8 +283,9 @@ func Load() *Config {
 			AuthSecret: getEnv("MEDIA_CDN_AUTH_SECRET", ""),
 		},
 		Clients: ClientsConfig{
-			BookingServiceURL: getEnv("SERVICE_URL_BOOKING", "http://booking-service:8011"),
-			Timeout:           getEnvAsDuration("BOOKING_CLIENT_TIMEOUT", 5*time.Second),
+			BookingServiceURL:      getEnv("SERVICE_URL_BOOKING", "http://booking-service:8011"),
+			VerificationServiceURL: getEnv("SERVICE_URL_VERIFICATION", "http://verification-service:8022"),
+			Timeout:                getEnvAsDuration("BOOKING_CLIENT_TIMEOUT", 5*time.Second),
 		},
 		// Note: CORS is handled by the gateway, not individual services
 	}

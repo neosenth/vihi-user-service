@@ -82,6 +82,10 @@ func (m *MockPublisher) PublishAccountDeletionEvent(ctx context.Context, eventTy
 	return nil
 }
 
+func (m *MockPublisher) PublishProviderApplicationDecision(ctx context.Context, eventType, userID, reason string) error {
+	return nil
+}
+
 // MockGoogleOAuth is a mock Google OAuth provider for tests (returns error by default).
 type MockGoogleOAuth struct {
 	VerifyIDTokenFunc         func(ctx context.Context, idToken string) (*google.GoogleTokenClaims, error)
@@ -1592,6 +1596,38 @@ func (f *FakeProviderProfileRepo) UpdateStatus(ctx context.Context, userID uuid.
 		r := strings.TrimSpace(reason)
 		p.StatusReason = &r
 	}
+	now := time.Now()
+	p.ModeratedAt = &now
+	p.UpdatedAt = now
+	return cloneProviderProfile(p), nil
+}
+
+func (f *FakeProviderProfileRepo) SubmitForReview(ctx context.Context, userID uuid.UUID) (*models.ProviderProfile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.profiles[userID]
+	if !ok || p.Status == models.ProviderStatusBlocked {
+		return nil, errutil.ErrNotFound
+	}
+	p.Status = models.ProviderStatusPendingReview
+	p.StatusReason = nil
+	p.UpdatedAt = time.Now()
+	return cloneProviderProfile(p), nil
+}
+
+func (f *FakeProviderProfileRepo) RejectApplication(ctx context.Context, userID uuid.UUID, reason string) (*models.ProviderProfile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.profiles[userID]
+	if !ok {
+		return nil, errutil.ErrNotFound
+	}
+	p.Status = models.ProviderStatusRejected
+	if strings.TrimSpace(reason) != "" {
+		r := strings.TrimSpace(reason)
+		p.StatusReason = &r
+	}
+	p.RejectionCount++
 	now := time.Now()
 	p.ModeratedAt = &now
 	p.UpdatedAt = now

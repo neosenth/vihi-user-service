@@ -9,10 +9,12 @@ import (
 // Provider status values (mirror user.v1.ProviderStatus).
 const (
 	ProviderStatusNone          = "none"
-	ProviderStatusOnboarding    = "onboarding"
-	ProviderStatusPendingReview = "pending" // complete + submitted; awaiting admin approval
+	ProviderStatusOnboarding    = "onboarding" // profile incomplete OR not yet submitted
+	ProviderStatusPendingReview = "pending"    // complete + identity-verified + submitted; awaiting admin approval
 	ProviderStatusLive          = "live"
 	ProviderStatusSuspended     = "suspended"
+	ProviderStatusRejected      = "rejected" // admin rejected; user MAY edit & resubmit
+	ProviderStatusBlocked       = "blocked"  // admin barred the user from (re)applying; reversible via unblock
 )
 
 // ProviderProfile is the public provider-storefront facet of a (dual-role)
@@ -30,8 +32,9 @@ type ProviderProfile struct {
 	PayoutReady            bool       `db:"payout_ready"`
 	CompletedBookingsCount int64      `db:"completed_bookings_count"`
 	AcceptingBookings      bool       `db:"accepting_bookings"`
-	StatusReason           *string    `db:"status_reason"` // last moderation reason
+	StatusReason           *string    `db:"status_reason"`   // last moderation reason
 	ModeratedAt            *time.Time `db:"moderated_at"`
+	RejectionCount         int32      `db:"rejection_count"` // how many times the application was rejected
 	CreatedAt              time.Time  `db:"created_at"`
 	UpdatedAt              time.Time  `db:"updated_at"`
 }

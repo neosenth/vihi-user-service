@@ -44,6 +44,10 @@ func providerStatusToProto(status string) userv1.ProviderStatus {
 		return userv1.ProviderStatus_PROVIDER_STATUS_LIVE
 	case models.ProviderStatusSuspended:
 		return userv1.ProviderStatus_PROVIDER_STATUS_SUSPENDED
+	case models.ProviderStatusRejected:
+		return userv1.ProviderStatus_PROVIDER_STATUS_REJECTED
+	case models.ProviderStatusBlocked:
+		return userv1.ProviderStatus_PROVIDER_STATUS_BLOCKED
 	default:
 		return userv1.ProviderStatus_PROVIDER_STATUS_UNSPECIFIED
 	}
@@ -63,6 +67,10 @@ func staffProviderStatusString(status string) string {
 		return "pending"
 	case models.ProviderStatusOnboarding:
 		return "onboarding"
+	case models.ProviderStatusRejected:
+		return "rejected"
+	case models.ProviderStatusBlocked:
+		return "blocked"
 	case models.ProviderStatusNone:
 		return "none"
 	default:
@@ -104,6 +112,7 @@ func toProtoStaffProviderSummary(row *repository.StaffProviderRow) *userv1.Staff
 		BioLong:                p.BioLong,
 		AcceptingBookings:      p.AcceptingBookings,
 		StatusReason:           ptrString(p.StatusReason),
+		RejectionCount:         p.RejectionCount,
 	}
 }
 
@@ -160,7 +169,10 @@ func toProtoProviderProfile(p *models.ProviderProfile) *userv1.ProviderProfile {
 		CompletedBookingsCount: p.CompletedBookingsCount,
 		AcceptingBookings:      p.AcceptingBookings,
 		// Verified mirrors LIVE (approved/published) for now; tie to KYC later.
-		Verified: p.Status == models.ProviderStatusLive,
+		Verified:       p.Status == models.ProviderStatusLive,
+		StatusReason:   ptrString(p.StatusReason),
+		RejectionCount: p.RejectionCount,
+		CanResubmit:    p.Status == models.ProviderStatusRejected,
 	}
 }
 

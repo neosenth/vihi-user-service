@@ -54,7 +54,9 @@ func TestHandler_BecomeProvider_GetMyProviderProfile_RoundTrip(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.NotNil(t, becomeResp.Msg.ProviderProfile)
-	assert.Equal(t, userv1.ProviderStatus_PROVIDER_STATUS_PENDING_REVIEW, becomeResp.Msg.ProviderProfile.Status)
+	// BecomeProvider only saves a draft (ONBOARDING); promotion to PENDING_REVIEW is
+	// the explicit, identity-verified SubmitProviderApplication step.
+	assert.Equal(t, userv1.ProviderStatus_PROVIDER_STATUS_ONBOARDING, becomeResp.Msg.ProviderProfile.Status)
 	assert.Equal(t, []string{"cat-1"}, becomeResp.Msg.ProviderProfile.CategoryIds)
 	require.NotNil(t, becomeResp.Msg.ProviderProfile.ServiceArea)
 	assert.Equal(t, "Pune", becomeResp.Msg.ProviderProfile.ServiceArea.City)
@@ -222,7 +224,7 @@ func TestHandler_GetUser_IncludesProviderProfile(t *testing.T) {
 	require.NotNil(t, resp.Msg.User)
 	assert.True(t, resp.Msg.User.IsProvider)
 	require.NotNil(t, resp.Msg.User.ProviderProfile)
-	assert.Equal(t, userv1.ProviderStatus_PROVIDER_STATUS_PENDING_REVIEW, resp.Msg.User.ProviderProfile.Status)
+	assert.Equal(t, userv1.ProviderStatus_PROVIDER_STATUS_ONBOARDING, resp.Msg.User.ProviderProfile.Status)
 }
 
 func TestHandler_GetProfileSharePreview_IncludesStorefront(t *testing.T) {

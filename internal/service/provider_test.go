@@ -159,23 +159,26 @@ func TestBecomeProvider_FirstCallStartsOnboarding(t *testing.T) {
 	assert.Equal(t, models.ProviderStatusOnboarding, got.Status)
 }
 
-func TestBecomeProvider_WithCategoriesAndAreaGoesPendingReview(t *testing.T) {
+func TestBecomeProvider_CompleteDraftStaysOnboardingUntilSubmit(t *testing.T) {
 	svc := mustNewUserService(t)
+	svc.SetVerificationResolver(&fakeVerificationResolver{selfie: true, govID: true})
 	ctx := context.Background()
 	user := seedUser(t, svc, "pro2")
 
-	// A complete profile no longer auto-goes-live: it enters the admin approval
-	// gate (PENDING) and only StaffModerateProvider(approve) promotes it to LIVE.
+	// A complete profile no longer auto-promotes: drafts stay ONBOARDING until the
+	// user explicitly submits (the identity-verified SubmitProviderApplication).
 	profile, err := svc.BecomeProvider(ctx, user.ID, ProviderProfileInput{
 		CategoryIDs: []string{"cat-1", "cat-2"},
 		ServiceArea: &ServiceAreaInput{City: "Pune", CenterLat: 18.5, CenterLng: 73.8, RadiusKm: 20},
 		Headline:    "Best decorations",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, models.ProviderStatusPendingReview, profile.Status)
-	assert.Equal(t, []string{"cat-1", "cat-2"}, profile.CategoryIDs)
-	require.NotNil(t, profile.ServiceAreaCity)
-	assert.Equal(t, "Pune", *profile.ServiceAreaCity)
+	assert.Equal(t, models.ProviderStatusOnboarding, profile.Status)
+
+	// Submit (verified) → PENDING_REVIEW.
+	submitted, err := svc.SubmitProviderApplication(ctx, user.ID)
+	require.NoError(t, err)
+	assert.Equal(t, models.ProviderStatusPendingReview, submitted.Status)
 
 	// Admin approval promotes pending -> live.
 	row, err := svc.StaffModerateProvider(ctx, user.ID, StaffProviderActionApprove, "looks good")
@@ -183,6 +186,50 @@ func TestBecomeProvider_WithCategoriesAndAreaGoesPendingReview(t *testing.T) {
 	assert.Equal(t, models.ProviderStatusLive, row.Profile.Status)
 	require.NotNil(t, row.Profile.StatusReason)
 	assert.Equal(t, "looks good", *row.Profile.StatusReason)
+}
+
+func TestSubmitProviderApplication_Gates(t *testing.T) {
+	ctx := context.Background()
+
+	// Incomplete profile → InvalidArgument (requirement detail), regardless of verification.
+	t.Run("incomplete profile", func(t *testing.T) {
+		svc := mustNewUserService(t)
+		svc.SetVerificationResolver(&fakeVerificationResolver{selfie: true, govID: true})
+		user := seedUser(t, svc, "sub_incomplete")
+		_, err := svc.BecomeProvider(ctx, user.ID, ProviderProfileInput{Headline: "x"}) // no category/area
+		require.NoError(t, err)
+		_, err = svc.SubmitProviderApplication(ctx, user.ID)
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+	})
+
+	// Complete but only selfie verified → blocked on the Aadhaar requirement.
+	t.Run("aadhaar missing", func(t *testing.T) {
+		svc := mustNewUserService(t)
+		svc.SetVerificationResolver(&fakeVerificationResolver{selfie: true, govID: false})
+		user := seedUser(t, svc, "sub_noaadhaar")
+		_, err := svc.BecomeProvider(ctx, user.ID, ProviderProfileInput{
+			CategoryIDs: []string{"cat-1"}, ServiceArea: &ServiceAreaInput{City: "Pune", RadiusKm: 10}, Headline: "ok",
+		})
+		require.NoError(t, err)
+		_, err = svc.SubmitProviderApplication(ctx, user.ID)
+		require.Error(t, err)
+		assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+	})
+
+	// Fully verified + complete → PENDING_REVIEW.
+	t.Run("verified and complete", func(t *testing.T) {
+		svc := mustNewUserService(t)
+		svc.SetVerificationResolver(&fakeVerificationResolver{selfie: true, govID: true})
+		user := seedUser(t, svc, "sub_ok")
+		_, err := svc.BecomeProvider(ctx, user.ID, ProviderProfileInput{
+			CategoryIDs: []string{"cat-1"}, ServiceArea: &ServiceAreaInput{City: "Pune", RadiusKm: 10}, Headline: "ok",
+		})
+		require.NoError(t, err)
+		got, err := svc.SubmitProviderApplication(ctx, user.ID)
+		require.NoError(t, err)
+		assert.Equal(t, models.ProviderStatusPendingReview, got.Status)
+	})
 }
 
 func TestBecomeProvider_Idempotent(t *testing.T) {
@@ -209,7 +256,7 @@ func TestUpsertProviderProfile_RequiresBecomeProviderFirst(t *testing.T) {
 	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 }
 
-func TestUpsertProviderProfile_PromotesToPendingReview(t *testing.T) {
+func TestUpsertProviderProfile_CompletingDraftStaysOnboarding(t *testing.T) {
 	svc := mustNewUserService(t)
 	ctx := context.Background()
 	user := seedUser(t, svc, "pro5")
@@ -217,7 +264,8 @@ func TestUpsertProviderProfile_PromotesToPendingReview(t *testing.T) {
 	_, err := svc.BecomeProvider(ctx, user.ID, ProviderProfileInput{})
 	require.NoError(t, err)
 
-	// Completing the profile moves onboarding -> pending review (not live).
+	// Completing the profile via an edit does NOT auto-submit: it stays ONBOARDING
+	// (promotion to PENDING_REVIEW is the explicit SubmitProviderApplication step).
 	updated, err := svc.UpsertProviderProfile(ctx, user.ID, ProviderProfileInput{
 		CategoryIDs: []string{"cat-9"},
 		ServiceArea: &ServiceAreaInput{City: "Mumbai", RadiusKm: 10},
@@ -225,7 +273,7 @@ func TestUpsertProviderProfile_PromotesToPendingReview(t *testing.T) {
 		BioLong:     "long bio",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, models.ProviderStatusPendingReview, updated.Status)
+	assert.Equal(t, models.ProviderStatusOnboarding, updated.Status)
 	assert.Equal(t, "Live now", updated.Headline)
 	assert.Equal(t, "long bio", updated.BioLong)
 }
@@ -511,10 +559,42 @@ func TestStaffModerateProvider_StatusTransitions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.ProviderStatusLive, row.Profile.Status)
 
+	// reject → rejected, records reason + increments rejection_count
+	row, err = svc.StaffModerateProvider(ctx, user.ID, "reject", "blurry selfie")
+	require.NoError(t, err)
+	assert.Equal(t, models.ProviderStatusRejected, row.Profile.Status)
+	assert.Equal(t, int32(1), row.Profile.RejectionCount)
+	require.NotNil(t, row.Profile.StatusReason)
+	assert.Equal(t, "blurry selfie", *row.Profile.StatusReason)
+
+	// block → blocked
+	row, err = svc.StaffModerateProvider(ctx, user.ID, "block", "repeat abuse")
+	require.NoError(t, err)
+	assert.Equal(t, models.ProviderStatusBlocked, row.Profile.Status)
+
+	// unblock → rejected (can resubmit again)
+	row, err = svc.StaffModerateProvider(ctx, user.ID, "unblock", "")
+	require.NoError(t, err)
+	assert.Equal(t, models.ProviderStatusRejected, row.Profile.Status)
+
 	// unknown action → invalid argument
 	_, err = svc.StaffModerateProvider(ctx, user.ID, "frobnicate", "")
 	require.Error(t, err)
 	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+// fakeVerificationResolver is a test double for the verification-service gate.
+type fakeVerificationResolver struct {
+	selfie bool
+	govID  bool
+	err    error
+}
+
+func (f *fakeVerificationResolver) GetUserVerificationSummary(_ context.Context, _ uuid.UUID) (*VerificationSummary, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &VerificationSummary{SelfieVerified: f.selfie, GovernmentIDVerified: f.govID}, nil
 }
 
 type fakeCatalogResolver struct {

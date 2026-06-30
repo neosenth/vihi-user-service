@@ -128,6 +128,10 @@ func (p *capturingPublisher) PublishAccountDeletionEvent(ctx context.Context, ev
 	return nil
 }
 
+func (p *capturingPublisher) PublishProviderApplicationDecision(ctx context.Context, eventType, userID, reason string) error {
+	return nil
+}
+
 func TestNewUserService(t *testing.T) {
 	userRepo := NewFakeUserRepo()
 	sessionRepo := NewFakeSessionRepo()

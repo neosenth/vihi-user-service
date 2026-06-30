@@ -29,6 +29,12 @@ type ProviderProfileRepository interface {
 	GetByUserIDs(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]*models.ProviderProfile, error)
 	SetAcceptingBookings(ctx context.Context, userID uuid.UUID, accepting bool) (*models.ProviderProfile, error)
 	UpdateStatus(ctx context.Context, userID uuid.UUID, status, reason string) (*models.ProviderProfile, error)
+	// SubmitForReview transitions a profile to PENDING_REVIEW (the gated submit /
+	// resubmit). Clears any stale rejection reason; refuses BLOCKED profiles.
+	SubmitForReview(ctx context.Context, userID uuid.UUID) (*models.ProviderProfile, error)
+	// RejectApplication sets status REJECTED, records the reason, and increments
+	// rejection_count (the moderation reject action).
+	RejectApplication(ctx context.Context, userID uuid.UUID, reason string) (*models.ProviderProfile, error)
 	DeleteByUserID(ctx context.Context, userID uuid.UUID) error
 	// ListForStaff returns provider profiles (joined with the owning user for
 	// display_name/avatar_url) for the moderation console, with an optional
@@ -116,7 +122,7 @@ const providerProfileColumns = `
 	user_id, status, category_ids,
 	service_area_city, service_area_center_lat, service_area_center_lng, service_area_radius_km,
 	headline, bio_long, payout_ready, completed_bookings_count, accepting_bookings,
-	status_reason, moderated_at,
+	status_reason, moderated_at, rejection_count,
 	created_at, updated_at
 `
 
@@ -127,7 +133,7 @@ func scanProviderProfile(scanner interface{ Scan(...any) error }) (*models.Provi
 		&p.UserID, &p.Status, &categoryIDs,
 		&p.ServiceAreaCity, &p.ServiceAreaCenterLat, &p.ServiceAreaCenterLng, &p.ServiceAreaRadiusKm,
 		&p.Headline, &p.BioLong, &p.PayoutReady, &p.CompletedBookingsCount, &p.AcceptingBookings,
-		&p.StatusReason, &p.ModeratedAt,
+		&p.StatusReason, &p.ModeratedAt, &p.RejectionCount,
 		&p.CreatedAt, &p.UpdatedAt,
 	); err != nil {
 		return nil, err
@@ -205,6 +211,49 @@ func (r *providerProfileRepository) UpdateStatus(ctx context.Context, userID uui
 	return profile, nil
 }
 
+// SubmitForReview transitions the caller's profile to PENDING_REVIEW. This is the
+// gated submit / resubmit: it clears any stale rejection reason and refuses to
+// promote a BLOCKED profile (defense-in-depth — the service also checks). It does
+// NOT touch moderated_at (that records staff actions, not the applicant's submit).
+func (r *providerProfileRepository) SubmitForReview(ctx context.Context, userID uuid.UUID) (*models.ProviderProfile, error) {
+	query := `UPDATE provider_profiles
+		SET status = $2, status_reason = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE user_id = $1 AND status <> $3
+		RETURNING ` + providerProfileColumns
+	row := r.db.QueryRowContext(ctx, query, userID, models.ProviderStatusPendingReview, models.ProviderStatusBlocked)
+	profile, err := scanProviderProfile(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errutil.ErrNotFound
+		}
+		return nil, err
+	}
+	return profile, nil
+}
+
+// RejectApplication sets status REJECTED, records the reason, stamps moderated_at
+// and increments rejection_count (the staff reject action).
+func (r *providerProfileRepository) RejectApplication(ctx context.Context, userID uuid.UUID, reason string) (*models.ProviderProfile, error) {
+	var reasonArg any
+	if strings.TrimSpace(reason) != "" {
+		reasonArg = strings.TrimSpace(reason)
+	}
+	query := `UPDATE provider_profiles
+		SET status = $2, status_reason = $3, rejection_count = rejection_count + 1,
+		    moderated_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+		WHERE user_id = $1
+		RETURNING ` + providerProfileColumns
+	row := r.db.QueryRowContext(ctx, query, userID, models.ProviderStatusRejected, reasonArg)
+	profile, err := scanProviderProfile(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errutil.ErrNotFound
+		}
+		return nil, err
+	}
+	return profile, nil
+}
+
 // staffDisplayNameExpr builds a display name from the user row: full name when
 // present, else username.
 const staffDisplayNameExpr = `COALESCE(NULLIF(TRIM(BOTH ' ' FROM CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.username, '')`
@@ -218,7 +267,7 @@ func scanStaffProviderRow(scanner interface{ Scan(...any) error }) (*StaffProvid
 		&p.UserID, &p.Status, &categoryIDs,
 		&p.ServiceAreaCity, &p.ServiceAreaCenterLat, &p.ServiceAreaCenterLng, &p.ServiceAreaRadiusKm,
 		&p.Headline, &p.BioLong, &p.PayoutReady, &p.CompletedBookingsCount, &p.AcceptingBookings,
-		&p.StatusReason, &p.ModeratedAt,
+		&p.StatusReason, &p.ModeratedAt, &p.RejectionCount,
 		&p.CreatedAt, &p.UpdatedAt,
 		&displayName, &avatarURL,
 	); err != nil {
@@ -263,7 +312,7 @@ func (r *providerProfileRepository) ListForStaff(ctx context.Context, query, sta
 			pp.user_id, pp.status, pp.category_ids,
 			pp.service_area_city, pp.service_area_center_lat, pp.service_area_center_lng, pp.service_area_radius_km,
 			pp.headline, pp.bio_long, pp.payout_ready, pp.completed_bookings_count, pp.accepting_bookings,
-			pp.status_reason, pp.moderated_at,
+			pp.status_reason, pp.moderated_at, pp.rejection_count,
 			pp.created_at, pp.updated_at,
 			` + staffDisplayNameExpr + ` AS display_name, u.avatar_url
 		FROM provider_profiles pp
@@ -292,7 +341,7 @@ func (r *providerProfileRepository) GetForStaff(ctx context.Context, userID uuid
 			pp.user_id, pp.status, pp.category_ids,
 			pp.service_area_city, pp.service_area_center_lat, pp.service_area_center_lng, pp.service_area_radius_km,
 			pp.headline, pp.bio_long, pp.payout_ready, pp.completed_bookings_count, pp.accepting_bookings,
-			pp.status_reason, pp.moderated_at,
+			pp.status_reason, pp.moderated_at, pp.rejection_count,
 			pp.created_at, pp.updated_at,
 			` + staffDisplayNameExpr + ` AS display_name, u.avatar_url
 		FROM provider_profiles pp

@@ -224,6 +224,11 @@ func main() {
 		client.NewBookingCatalogClient(cfg.Clients.BookingServiceURL, cfg.Service.ServiceName, cfg.Clients.Timeout),
 	)
 	log.Printf("Booking catalog client initialized: %s", cfg.Clients.BookingServiceURL)
+	// Identity-verification gate for SubmitProviderApplication (selfie + Aadhaar).
+	userService.SetVerificationResolver(
+		client.NewVerificationClient(cfg.Clients.VerificationServiceURL, cfg.Service.ServiceName, cfg.Clients.Timeout),
+	)
+	log.Printf("Verification client initialized: %s", cfg.Clients.VerificationServiceURL)
 
 	serviceCtx, serviceCancel := context.WithCancel(context.Background())
 	defer serviceCancel()

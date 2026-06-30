@@ -52,20 +52,38 @@ func (s *UserService) requireProviderAccountDeps(ctx context.Context) error {
 	return nil
 }
 
-// deriveProviderStatus governs the provider lifecycle around the admin approval
-// gate: a complete profile (>=1 category + a service area) moves to PENDING
-// review, and only an admin StaffModerateProvider(approve) promotes it to LIVE.
-// Terminal/admin-owned states are preserved so profile edits never re-gate an
-// already-approved (LIVE) or SUSPENDED provider.
+// deriveProviderStatus governs the provider lifecycle for draft saves
+// (BecomeProvider / UpsertProviderProfile). Promotion to PENDING_REVIEW is NO
+// LONGER automatic — it happens only via the explicit, identity-verified
+// SubmitProviderApplication. So a draft (new or edited) only ever lands in
+// ONBOARDING here; every non-onboarding state (PENDING_REVIEW, LIVE, SUSPENDED,
+// REJECTED, BLOCKED) is owned by submit/moderation and preserved across edits, so
+// editing a profile never withdraws a pending review or re-gates an approved pro.
 func deriveProviderStatus(current string, profile *models.ProviderProfile) string {
 	switch current {
-	case models.ProviderStatusSuspended, models.ProviderStatusLive:
-		return current // admin-owned: edits don't change it
+	case models.ProviderStatusPendingReview, models.ProviderStatusLive,
+		models.ProviderStatusSuspended, models.ProviderStatusRejected,
+		models.ProviderStatusBlocked:
+		return current
+	default:
+		return models.ProviderStatusOnboarding
 	}
-	if len(profile.CategoryIDs) > 0 && profile.HasServiceArea() {
-		return models.ProviderStatusPendingReview
+}
+
+// providerProfileComplete reports whether a draft satisfies the bar to submit:
+// at least one category, a service area, and a non-empty headline. Returns the
+// first missing requirement code for a precise FailedPrecondition.
+func providerProfileComplete(p *models.ProviderProfile) (ok bool, missing string) {
+	if len(p.CategoryIDs) == 0 {
+		return false, "categories"
 	}
-	return models.ProviderStatusOnboarding
+	if !p.HasServiceArea() {
+		return false, "service_area"
+	}
+	if strings.TrimSpace(p.Headline) == "" {
+		return false, "headline"
+	}
+	return true, ""
 }
 
 func applyServiceArea(profile *models.ProviderProfile, area *ServiceAreaInput) {
@@ -108,9 +126,10 @@ func normalizeCategoryIDs(ids []string) []string {
 	return out
 }
 
-// BecomeProvider initializes the caller's provider profile. If a profile already
-// exists it is returned unchanged (idempotent). New profiles start ONBOARDING,
-// or LIVE if the optional category_ids + service_area already satisfy the bar.
+// BecomeProvider initializes the caller's provider profile (a draft). If a
+// profile already exists it is returned unchanged (idempotent). New profiles
+// start ONBOARDING regardless of completeness — promotion to PENDING_REVIEW is
+// the explicit, identity-verified SubmitProviderApplication step.
 // payout_ready stays false (payout-account is a separate step).
 func (s *UserService) BecomeProvider(ctx context.Context, userID uuid.UUID, input ProviderProfileInput) (*models.ProviderProfile, error) {
 	if err := s.requireProviderAccountDeps(ctx); err != nil {
@@ -174,6 +193,47 @@ func (s *UserService) GetMyProviderProfile(ctx context.Context, userID uuid.UUID
 	return s.providerProfileRepo.GetByUserID(ctx, userID)
 }
 
+// SubmitProviderApplication is the explicit, identity-verified submit step. It
+// promotes a complete draft to PENDING_REVIEW (also the resubmit path from
+// REJECTED). It enforces, in order: the user is a provider (has a draft), is not
+// BLOCKED, the profile is complete, and selfie + Aadhaar are both VERIFIED. Each
+// unmet requirement returns a FailedPrecondition carrying a machine-readable
+// `requirement` so the app can route the user to the missing step. The identity
+// check fails CLOSED — a missing/erroring verification resolver blocks the submit.
+func (s *UserService) SubmitProviderApplication(ctx context.Context, userID uuid.UUID) (*models.ProviderProfile, error) {
+	if err := s.requireProviderAccountDeps(ctx); err != nil {
+		return nil, err
+	}
+	profile, err := s.providerProfileRepo.GetByUserID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, errutil.ErrNotFound) {
+			return nil, errutil.NewInvalidArgumentError(ctx, "not a provider; call BecomeProvider first", nil)
+		}
+		return nil, err
+	}
+	if profile.Status == models.ProviderStatusBlocked {
+		return nil, errutil.NewPermissionDeniedError(ctx, "this account is blocked from applying to become a provider", map[string]string{"requirement": "blocked"})
+	}
+	if ok, missing := providerProfileComplete(profile); !ok {
+		return nil, errutil.NewInvalidArgumentError(ctx, "complete your provider profile before submitting", map[string]string{"requirement": missing})
+	}
+	// Identity gate (trust requirement → fail CLOSED).
+	if s.verificationResolver == nil {
+		return nil, errutil.NewInternalError(ctx, "identity verification is not configured")
+	}
+	summary, err := s.verificationResolver.GetUserVerificationSummary(ctx, userID)
+	if err != nil {
+		return nil, errutil.NewInternalError(ctx, "could not confirm identity verification; please try again")
+	}
+	if summary == nil || !summary.SelfieVerified {
+		return nil, errutil.NewInvalidArgumentError(ctx, "complete the selfie verification before submitting", map[string]string{"requirement": "selfie"})
+	}
+	if !summary.GovernmentIDVerified {
+		return nil, errutil.NewInvalidArgumentError(ctx, "complete the Aadhaar verification before submitting", map[string]string{"requirement": "aadhaar"})
+	}
+	return s.providerProfileRepo.SubmitForReview(ctx, userID)
+}
+
 // GetProviderProfile returns a provider profile for any user (storefront read).
 func (s *UserService) GetProviderProfile(ctx context.Context, userID uuid.UUID) (*models.ProviderProfile, error) {
 	if s.providerProfileRepo == nil {
@@ -199,6 +259,9 @@ func (s *UserService) GetProviderProfiles(ctx context.Context, userIDs []uuid.UU
 // Staff moderation actions (admin-service only).
 const (
 	StaffProviderActionApprove   = "approve"
+	StaffProviderActionReject    = "reject"
+	StaffProviderActionBlock     = "block"
+	StaffProviderActionUnblock   = "unblock"
 	StaffProviderActionSuspend   = "suspend"
 	StaffProviderActionReinstate = "reinstate"
 )
@@ -224,27 +287,70 @@ func (s *UserService) StaffGetProvider(ctx context.Context, userID uuid.UUID) (*
 }
 
 // StaffModerateProvider applies a moderation action to a provider profile:
-// approve/reinstate set status LIVE (approve clears a PENDING review; reinstate
-// un-suspends); suspend sets status SUSPENDED. The reason + timestamp are
-// persisted on the profile for the moderation audit trail; admin-service also
-// records the actor in its own audit log. The updated row is returned.
+//   - approve / reinstate → LIVE (approve clears a PENDING review; reinstate un-suspends)
+//   - suspend             → SUSPENDED
+//   - reject              → REJECTED (user may edit & resubmit; rejection_count++)
+//   - block               → BLOCKED (barred from re-applying)
+//   - unblock             → REJECTED (lets a blocked user resubmit again)
+//
+// The reason + timestamp are persisted on the profile for the moderation audit
+// trail; admin-service also records the actor in its own audit log. The updated
+// row is returned.
 func (s *UserService) StaffModerateProvider(ctx context.Context, userID uuid.UUID, action, reason string) (*repository.StaffProviderRow, error) {
 	if s.providerProfileRepo == nil {
 		return nil, errutil.NewInternalError(ctx, "provider account storage is not configured")
 	}
-	var newStatus string
-	switch strings.ToLower(strings.TrimSpace(action)) {
-	case StaffProviderActionApprove, StaffProviderActionReinstate:
-		newStatus = models.ProviderStatusLive
-	case StaffProviderActionSuspend:
-		newStatus = models.ProviderStatusSuspended
+	normalized := strings.ToLower(strings.TrimSpace(action))
+	switch normalized {
+	case StaffProviderActionReject:
+		if _, err := s.providerProfileRepo.RejectApplication(ctx, userID, reason); err != nil {
+			return nil, err
+		}
 	default:
-		return nil, errutil.NewInvalidArgumentError(ctx, "action must be approve, suspend, or reinstate", map[string]string{"action": "invalid"})
+		var newStatus string
+		switch normalized {
+		case StaffProviderActionApprove, StaffProviderActionReinstate:
+			newStatus = models.ProviderStatusLive
+		case StaffProviderActionSuspend:
+			newStatus = models.ProviderStatusSuspended
+		case StaffProviderActionBlock:
+			newStatus = models.ProviderStatusBlocked
+		case StaffProviderActionUnblock:
+			// Unblock lets the user try again — drop them back to REJECTED so the
+			// app shows the "edit & resubmit" affordance.
+			newStatus = models.ProviderStatusRejected
+		default:
+			return nil, errutil.NewInvalidArgumentError(ctx, "action must be approve, reject, block, unblock, suspend, or reinstate", map[string]string{"action": "invalid"})
+		}
+		if _, err := s.providerProfileRepo.UpdateStatus(ctx, userID, newStatus, reason); err != nil {
+			return nil, err
+		}
 	}
-	if _, err := s.providerProfileRepo.UpdateStatus(ctx, userID, newStatus, reason); err != nil {
-		return nil, err
-	}
+	// Best-effort: notify the applicant of an approve/reject decision (push +
+	// in-app via notification-service). Never fails the moderation.
+	s.notifyProviderDecision(ctx, normalized, userID, reason)
 	return s.providerProfileRepo.GetForStaff(ctx, userID)
+}
+
+// notifyProviderDecision publishes an approve/reject decision so the
+// notification service can push the applicant a localized message. Other
+// actions (block/unblock/suspend/reinstate) don't notify. Best-effort.
+func (s *UserService) notifyProviderDecision(ctx context.Context, action string, userID uuid.UUID, reason string) {
+	if s.natsPublisher == nil {
+		return
+	}
+	var eventType string
+	switch action {
+	case StaffProviderActionApprove:
+		eventType = ProviderDecisionEventApproved
+	case StaffProviderActionReject:
+		eventType = ProviderDecisionEventRejected
+	default:
+		return
+	}
+	if err := s.natsPublisher.PublishProviderApplicationDecision(ctx, eventType, userID.String(), reason); err != nil {
+		log.Printf("provider decision notification publish failed for %s: %v (best-effort)", userID, err)
+	}
 }
 
 // StaffSetAcceptingBookings flips a provider's real-time availability toggle from

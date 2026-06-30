@@ -47,6 +47,7 @@ type Publisher interface {
 		reciprocalFollowExists *bool,
 	) error
 	PublishAccountDeletionEvent(ctx context.Context, eventType, eventID, aggregateKey string, data map[string]any) error
+	PublishProviderApplicationDecision(ctx context.Context, eventType, userID, reason string) error
 }
 
 type PresenceHooks interface {
@@ -104,6 +105,11 @@ type UserService struct {
 	// catalogResolver validates provider packages against admin-curated catalog
 	// item price caps (booking-service). Optional; nil = validation skipped.
 	catalogResolver CatalogItemResolver
+
+	// verificationResolver reads a user's selfie+Aadhaar verification state from
+	// verification-service to gate SubmitProviderApplication. Trust gate: nil or
+	// an error fails the submit CLOSED.
+	verificationResolver VerificationSummaryResolver
 }
 
 const (
@@ -111,6 +117,11 @@ const (
 	AccountDeletionEventCancelled = "vihi.user.account_deletion.cancelled"
 	AccountDeletionEventPurge     = "vihi.user.account_deletion.purge_requested"
 	AccountDeletionEventCompleted = "vihi.user.account_deletion.cleanup_completed"
+
+	// Provider application decision events (mirror pkg/nats values; kept local
+	// so the service layer needn't import the nats package).
+	ProviderDecisionEventApproved = "vihi.user.provider_application.approved"
+	ProviderDecisionEventRejected = "vihi.user.provider_application.rejected"
 
 	accountDeletionUserTaskName = "user"
 )

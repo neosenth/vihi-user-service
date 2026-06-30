@@ -72,6 +72,8 @@ const (
 	UserEventTypeAccountDeletionCancelled = "vihi.user.account_deletion.cancelled"
 	UserEventTypeAccountDeletionPurge     = "vihi.user.account_deletion.purge_requested"
 	UserEventTypeDeletionCleanupCompleted = "vihi.user.account_deletion.cleanup_completed"
+	UserEventTypeProviderApproved         = "vihi.user.provider_application.approved"
+	UserEventTypeProviderRejected         = "vihi.user.provider_application.rejected"
 	UserEventSource                       = "/services/user-service"
 )
 
@@ -197,6 +199,67 @@ func (p *Publisher) PublishUnfollowEvent(
 	}
 	if _, err := p.js.PublishMsg(msg, nats.Context(ctx)); err != nil {
 		return fmt.Errorf("publish user event: %w", err)
+	}
+	return nil
+}
+
+// ProviderApplicationDecisionData is the payload inside the CloudEvent data for
+// an admin approve/reject of a become-a-provider application. The notification
+// service consumes it and pushes the applicant a localized decision message.
+type ProviderApplicationDecisionData struct {
+	EventID   string `json:"event_id"`
+	UserID    string `json:"user_id"`
+	Action    string `json:"action"` // "approve" | "reject"
+	Reason    string `json:"reason,omitempty"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+// PublishProviderApplicationDecision emits an approve/reject decision for a
+// provider application to user.events. Best-effort: a nil/unconfigured subject
+// is a silent no-op so moderation never hard-depends on NATS.
+func (p *Publisher) PublishProviderApplicationDecision(ctx context.Context, eventType, userID, reason string) error {
+	if p == nil || p.userEventSubject == "" {
+		return nil
+	}
+	now := time.Now()
+	eventID := uuid.New().String()
+	action := "approve"
+	if eventType == UserEventTypeProviderRejected {
+		action = "reject"
+	}
+	data := ProviderApplicationDecisionData{
+		EventID:   eventID,
+		UserID:    userID,
+		Action:    action,
+		Reason:    reason,
+		Timestamp: now.Unix(),
+	}
+	dataBytes, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("marshal provider application event data: %w", err)
+	}
+	ce := CloudEventEnvelope{
+		SpecVersion: "1.0",
+		Type:        eventType,
+		Source:      UserEventSource,
+		ID:          eventID,
+		Time:        now,
+		Data:        dataBytes,
+	}
+	value, err := json.Marshal(ce)
+	if err != nil {
+		return fmt.Errorf("marshal CloudEvent: %w", err)
+	}
+	msg := &nats.Msg{
+		Subject: p.userEventSubject,
+		Data:    value,
+		Header: nats.Header{
+			"X-Message-Key": []string{userID},
+			"Nats-Msg-Id":   []string{eventID},
+		},
+	}
+	if _, err := p.js.PublishMsg(msg, nats.Context(ctx)); err != nil {
+		return fmt.Errorf("publish provider application event: %w", err)
 	}
 	return nil
 }

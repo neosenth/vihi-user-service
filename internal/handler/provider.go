@@ -60,6 +60,26 @@ func (h *UserHandler) UpsertProviderProfile(ctx context.Context, req *connect.Re
 	}), nil
 }
 
+// SubmitProviderApplication promotes the caller's complete, identity-verified
+// draft to PENDING_REVIEW (the explicit submit / resubmit). The service enforces
+// the completeness + selfie + Aadhaar gate and returns a descriptive error
+// (with a `requirement` detail) when a precondition is unmet.
+func (h *UserHandler) SubmitProviderApplication(ctx context.Context, req *connect.Request[userv1.SubmitProviderApplicationRequest]) (*connect.Response[userv1.SubmitProviderApplicationResponse], error) {
+	userID, err := authUserIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	profile, err := h.service.SubmitProviderApplication(ctx, userID)
+	if err != nil {
+		return nil, errutil.NewConnectError(ctx, err)
+	}
+
+	return connect.NewResponse(&userv1.SubmitProviderApplicationResponse{
+		ProviderProfile: toProtoProviderProfile(profile),
+	}), nil
+}
+
 // GetMyProviderProfile returns the caller's provider profile.
 func (h *UserHandler) GetMyProviderProfile(ctx context.Context, req *connect.Request[userv1.GetMyProviderProfileRequest]) (*connect.Response[userv1.GetMyProviderProfileResponse], error) {
 	userID, err := authUserIDFromContext(ctx)
