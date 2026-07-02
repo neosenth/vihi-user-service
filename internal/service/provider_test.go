@@ -47,11 +47,13 @@ func TestListProvidersForService_FiltersSortsAndPaginates(t *testing.T) {
 	far := seedUser(t, svc, "pro_far")
 	off := seedUser(t, svc, "pro_off")
 
-	// near + far accept bookings; off does not (must be excluded).
+	// near + far accept bookings; off is soft-paused (visible, sorts last).
+	// off gets a real radius so geo coverage keeps it in — the point under test
+	// is that pausing alone never hides a pro.
 	pkgRepo.Profiles = map[uuid.UUID]*models.ProviderProfile{
 		near.ID: {UserID: near.ID, Status: models.ProviderStatusLive, AcceptingBookings: true, ServiceAreaCenterLat: ptrF64(12.9716), ServiceAreaCenterLng: ptrF64(77.5946)},
 		far.ID:  {UserID: far.ID, Status: models.ProviderStatusLive, AcceptingBookings: true, ServiceAreaCenterLat: ptrF64(13.35), ServiceAreaCenterLng: ptrF64(77.90)},
-		off.ID:  {UserID: off.ID, Status: models.ProviderStatusLive, AcceptingBookings: false, ServiceAreaCenterLat: ptrF64(12.9716), ServiceAreaCenterLng: ptrF64(77.5946)},
+		off.ID:  {UserID: off.ID, Status: models.ProviderStatusLive, AcceptingBookings: false, ServiceAreaCenterLat: ptrF64(12.9716), ServiceAreaCenterLng: ptrF64(77.5946), ServiceAreaRadiusKm: ptrI32(25)},
 	}
 
 	seedPkg := func(provider uuid.UUID, subcat string, price int64) {
@@ -63,44 +65,46 @@ func TestListProvidersForService_FiltersSortsAndPaginates(t *testing.T) {
 	}
 	seedPkg(near.ID, "salon-facial", 90000)
 	seedPkg(far.ID, "salon-facial", 80000)
-	seedPkg(off.ID, "salon-facial", 70000)  // not accepting → excluded
+	seedPkg(off.ID, "salon-facial", 70000)  // soft-paused → included, sorts last
 	seedPkg(near.ID, "salon-waxing", 50000) // different subcategory → excluded
 
-	// Providers have no radius set → city-level fallback includes both (off is
-	// excluded by accepting_bookings), nearest first.
+	// Accepting pros first (nearest first among them); the soft-paused pro is
+	// still visible but sinks to the bottom despite being 0 km away.
 	offers, total, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 0, 10, 0)
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, total)
-	require.Len(t, offers, 2)
+	assert.EqualValues(t, 3, total)
+	require.Len(t, offers, 3)
 	assert.Equal(t, near.ID, offers[0].User.ID)
 	assert.Equal(t, far.ID, offers[1].User.ID)
+	assert.Equal(t, off.ID, offers[2].User.ID)
 	assert.Less(t, offers[0].DistanceKm, offers[1].DistanceKm)
 	assert.Equal(t, "salon-facial", offers[0].Package.SubcategoryID)
 
 	// The caller's radius_km is IGNORED (coverage is per-provider now): a tight
-	// request radius still returns both.
+	// request radius still returns all three.
 	both, bothTotal, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 5, 10, 0)
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, bothTotal)
-	require.Len(t, both, 2)
+	assert.EqualValues(t, 3, bothTotal)
+	require.Len(t, both, 3)
 
 	// Pagination: total reflects all matches, page returns one.
 	page1, totalPaged, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 0, 1, 0)
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, totalPaged)
+	assert.EqualValues(t, 3, totalPaged)
 	require.Len(t, page1, 1)
 	assert.Equal(t, near.ID, page1[0].User.ID)
 
 	// Per-provider radius IS the coverage gate: give far a tight radius that does
 	// NOT reach the query point (~53 km away) → far is excluded; near's wide
-	// radius keeps it in.
+	// radius keeps it in, and the covered-but-paused pro stays listed last.
 	pkgRepo.Profiles[near.ID].ServiceAreaRadiusKm = ptrI32(25)
 	pkgRepo.Profiles[far.ID].ServiceAreaRadiusKm = ptrI32(10)
 	within, totalWithin, err := svc.ListProvidersForService(ctx, "salon-facial", 12.9716, 77.5946, 0, 10, 0)
 	require.NoError(t, err)
-	assert.EqualValues(t, 1, totalWithin)
-	require.Len(t, within, 1)
+	assert.EqualValues(t, 2, totalWithin)
+	require.Len(t, within, 2)
 	assert.Equal(t, near.ID, within[0].User.ID)
+	assert.Equal(t, off.ID, within[1].User.ID)
 }
 
 // A provider who authored a city + radius without a map pin persists a (0,0)

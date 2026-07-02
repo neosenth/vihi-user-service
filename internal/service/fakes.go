@@ -1767,8 +1767,9 @@ func (f *FakeServedAreaRepo) Deactivate(ctx context.Context, id uuid.UUID) (*mod
 type FakeServicePackageRepo struct {
 	mu       sync.RWMutex
 	packages map[uuid.UUID]*models.ServicePackage
-	// Profiles, when non-nil, gates ListProvidersForSubcategory to LIVE +
-	// accepting-bookings providers (otherwise every active package is offerable).
+	// Profiles, when non-nil, gates ListProvidersForSubcategory to LIVE
+	// providers (otherwise every active package is offerable). Non-accepting
+	// pros stay listed (soft pause) — they just sort last, like the SQL.
 	Profiles map[uuid.UUID]*models.ProviderProfile
 }
 
@@ -1828,7 +1829,7 @@ func (f *FakeServicePackageRepo) ListProvidersForSubcategory(ctx context.Context
 		var profile *models.ProviderProfile
 		if f.Profiles != nil {
 			profile = f.Profiles[p.ProviderID]
-			if profile == nil || profile.Status != models.ProviderStatusLive || !profile.AcceptingBookings {
+			if profile == nil || profile.Status != models.ProviderStatusLive {
 				continue
 			}
 		} else {
@@ -1839,7 +1840,12 @@ func (f *FakeServicePackageRepo) ListProvidersForSubcategory(ctx context.Context
 			break
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Package.PriceMinor < out[j].Package.PriceMinor })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Profile.AcceptingBookings != out[j].Profile.AcceptingBookings {
+			return out[i].Profile.AcceptingBookings
+		}
+		return out[i].Package.PriceMinor < out[j].Package.PriceMinor
+	})
 	return out, nil
 }
 
@@ -1855,7 +1861,7 @@ func (f *FakeServicePackageRepo) ListLiveProvidersWithServices(ctx context.Conte
 		var profile *models.ProviderProfile
 		if f.Profiles != nil {
 			profile = f.Profiles[p.ProviderID]
-			if profile == nil || profile.Status != models.ProviderStatusLive || !profile.AcceptingBookings {
+			if profile == nil || profile.Status != models.ProviderStatusLive {
 				continue
 			}
 		} else {

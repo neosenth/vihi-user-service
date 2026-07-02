@@ -621,8 +621,9 @@ func (h *InternalUserServiceHandler) BatchGetBlockStatuses(
 	return connect.NewResponse(&userv1.BatchGetBlockStatusesResponse{Entries: entries}), nil
 }
 
-// ListProvidersForService returns LIVE, booking-accepting providers who offer an
-// active package for the subcategory (beauty-pivot catalog; service-to-service).
+// ListProvidersForService returns LIVE providers who offer an active package
+// for the subcategory (beauty-pivot catalog; service-to-service). Soft-paused
+// pros are included with accepting_bookings=false — visible, not bookable.
 func (h *InternalUserServiceHandler) ListProvidersForService(
 	ctx context.Context,
 	req *connect.Request[userv1.ListProvidersForServiceRequest],

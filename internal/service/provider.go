@@ -617,9 +617,11 @@ func (s *UserService) ListProviderServicePackages(ctx context.Context, providerI
 	return packages
 }
 
-// ListProvidersForService returns LIVE, booking-accepting providers who offer an
-// active package for the subcategory, with in-Go haversine distance + radius
-// filtering and pagination (no PostGIS). booking-service consumes this.
+// ListProvidersForService returns LIVE providers who offer an active package
+// for the subcategory, with in-Go haversine distance + radius filtering and
+// pagination (no PostGIS). Providers paused via accepting_bookings stay
+// visible (soft pause: unbookable, not hidden) but sink below accepting ones.
+// booking-service consumes this.
 func (s *UserService) ListProvidersForService(ctx context.Context, subcategoryID string, lat, lng float64, radiusKm, limit, offset int) ([]*ProviderServiceOffer, int64, error) {
 	if err := s.requireProviderAccountDeps(ctx); err != nil {
 		return nil, 0, err
@@ -672,7 +674,13 @@ func (s *UserService) ListProvidersForService(ctx context.Context, subcategoryID
 		cands = append(cands, cand{profile: p, pkg: r.Package, dist: dist})
 	}
 	if hasGeo {
-		sort.SliceStable(cands, func(i, j int) bool { return cands[i].dist < cands[j].dist })
+		// Accepting pros first (soft pause sinks, never hides), then nearest.
+		sort.SliceStable(cands, func(i, j int) bool {
+			if cands[i].profile.AcceptingBookings != cands[j].profile.AcceptingBookings {
+				return cands[i].profile.AcceptingBookings
+			}
+			return cands[i].dist < cands[j].dist
+		})
 	}
 	total := int64(len(cands))
 	if offset < 0 {
@@ -721,9 +729,10 @@ const (
 	topServicesCap              = 4 // distinct names/ids surfaced per pro
 )
 
-// ListNearbyProviders returns LIVE, booking-accepting providers near a point,
-// regardless of subcategory, ranked by distance (when geo supplied). Mirrors the
-// radius/city coverage rules of ListProvidersForService.
+// ListNearbyProviders returns LIVE providers near a point, regardless of
+// subcategory, ranked accepting-first then by distance (when geo supplied).
+// Paused (non-accepting) pros stay visible per the soft-pause semantics.
+// Mirrors the radius/city coverage rules of ListProvidersForService.
 func (s *UserService) ListNearbyProviders(ctx context.Context, lat, lng float64, radiusKm, limit int) ([]*NearbyProviderResult, error) {
 	if err := s.requireProviderAccountDeps(ctx); err != nil {
 		return nil, err
@@ -767,7 +776,12 @@ func (s *UserService) ListNearbyProviders(ctx context.Context, lat, lng float64,
 		cands = append(cands, cand{row: r, dist: dist})
 	}
 	if hasGeo {
-		sort.SliceStable(cands, func(i, j int) bool { return cands[i].dist < cands[j].dist })
+		sort.SliceStable(cands, func(i, j int) bool {
+			if cands[i].row.Profile.AcceptingBookings != cands[j].row.Profile.AcceptingBookings {
+				return cands[i].row.Profile.AcceptingBookings
+			}
+			return cands[i].dist < cands[j].dist
+		})
 	}
 	if len(cands) > limit {
 		cands = cands[:limit]
