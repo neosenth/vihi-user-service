@@ -212,7 +212,7 @@ func main() {
 		googleOAuth,
 		natsPublisher,
 		s3Client,
-		nil, // block-policy checker (gig-service marketplace removed)
+		nil, // block-policy checker unused (no marketplace-side block enforcement)
 		cfg,
 	)
 	userService.SetPresenceHooks(presenceService)
