@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -19,18 +20,28 @@ import (
 
 	"connectrpc.com/connect"
 	"connectrpc.com/grpcreflect"
+	"github.com/jmoiron/sqlx"
 	_ "github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 
-	"vihi-user-service/internal/config"
 	"vihi-user-service/internal/client"
+	"vihi-user-service/internal/config"
 	"vihi-user-service/internal/handler"
 	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/presence"
 	"vihi-user-service/internal/repository"
 	"vihi-user-service/internal/service"
+	verificationaccountdeletion "vihi-user-service/internal/verification/accountdeletion"
+	verificationclient "vihi-user-service/internal/verification/client"
+	verificationconfig "vihi-user-service/internal/verification/config"
+	verificationevents "vihi-user-service/internal/verification/events"
+	verificationhandler "vihi-user-service/internal/verification/handler"
+	verificationmiddleware "vihi-user-service/internal/verification/middleware"
+	verificationrepo "vihi-user-service/internal/verification/repository"
+	verificationservice "vihi-user-service/internal/verification/service"
+	verificationstorage "vihi-user-service/internal/verification/storage"
 	"vihi-user-service/pkg/auth"
 	googlepkg "vihi-user-service/pkg/google"
 	natspkg "vihi-user-service/pkg/nats"
@@ -250,6 +261,55 @@ func main() {
 		log.Println("Started account deletion cleanup consumer")
 	}
 
+	// ===== Verification domain (merged from vihi-verification-service) =====
+	// The verification stack keeps its own configuration (VERIFICATION_* /
+	// DIGIO_* / AI_SERVICE_URL env names unchanged) and its OWN database
+	// (vihi_verification_db) behind a second connection pool.
+	verificationCfg, err := verificationconfig.Load()
+	if err != nil {
+		log.Fatalf("Failed to load verification configuration: %v", err)
+	}
+	verificationDB, err := connectVerificationDB(verificationCfg.Database)
+	if err != nil {
+		log.Fatalf("Failed to connect to verification database: %v", err)
+	}
+	defer verificationDB.Close()
+	log.Println("Successfully connected to verification database")
+
+	verificationArtifactStore, err := verificationstorage.NewClient(verificationstorage.ClientConfig{
+		Endpoint:        verificationCfg.ArtifactStorage.Endpoint,
+		Region:          verificationCfg.ArtifactStorage.Region,
+		AccessKeyID:     verificationCfg.ArtifactStorage.AccessKeyID,
+		SecretAccessKey: verificationCfg.ArtifactStorage.SecretAccessKey,
+		Bucket:          verificationCfg.ArtifactStorage.Bucket,
+		UsePathStyle:    verificationCfg.ArtifactStorage.UsePathStyle,
+		UploadExpiry:    verificationCfg.ArtifactStorage.UploadExpiry,
+	})
+	if err != nil {
+		log.Fatalf("Failed to initialize verification artifact storage: %v", err)
+	}
+
+	verificationRepository := verificationrepo.NewVerificationRepository(verificationDB)
+	verificationAIClient := verificationclient.NewAIClient(verificationCfg.AI.BaseURL, verificationCfg.AI.Timeout)
+	verificationDigioClient := verificationclient.NewDigioClient(verificationCfg.Digio.BaseURL, verificationCfg.Digio.FrontendBaseURL, verificationCfg.Digio.ClientID, verificationCfg.Digio.ClientSecret, 15*time.Second)
+	// USER_SERVICE_URL defaults to self (http://localhost:8001) now that both
+	// domains share one binary; the client is kept as-is (no logic refactor).
+	verificationUserClient := verificationclient.NewUserClient(verificationCfg.User.BaseURL, verificationCfg.User.Timeout)
+	verificationSvc := verificationservice.NewVerificationService(verificationRepository, verificationCfg, verificationArtifactStore, verificationAIClient, verificationDigioClient, verificationUserClient)
+
+	// The verification NATS event bridge, account-deletion worker and
+	// retention/reaper loops are constructed here but only STARTED once the
+	// HTTP listener is accepting connections (see below): verification's
+	// UserClient now calls this same binary over localhost, so consuming
+	// events before the server listens would fail those in-process calls.
+	verificationEventBridge := verificationevents.NewNATSBridge(verificationCfg.NATS, verificationSvc)
+	verificationDeletionWorker := verificationaccountdeletion.NewWorker(verificationDB, verificationArtifactStore, verificationCfg.NATS.Servers, verificationCfg.NATS.AuthToken, verificationCfg.NATS.Subjects.UserEvents)
+	// Dedicated context so verification workers can be stopped BEFORE the
+	// HTTP server drains on shutdown (mirrors the standalone service, which
+	// called stopWorkers() before srv.Shutdown).
+	verificationWorkersCtx, verificationWorkersCancel := context.WithCancel(serviceCtx)
+	defer verificationWorkersCancel()
+
 	// Initialize Interceptors
 	interceptors := []connect.Interceptor{
 		middleware.NewErrorInterceptor(),                 // Re-added as it was in the original code
@@ -274,10 +334,24 @@ func main() {
 	reflector := grpcreflect.NewStaticReflector(
 		userv1connect.UserServiceName,
 		userv1connect.InternalUserServiceName,
+		verificationhandler.VerificationServiceName,
+		verificationhandler.InternalVerificationServiceName,
 	)
 	mux := http.NewServeMux()
 	mux.Handle(path, userH)
 	mux.Handle(internalPath, internalH)
+
+	// Verification connect handlers keep their own auth interceptor exactly as
+	// they had in vihi-verification-service (no user-service middleware chain).
+	verificationInterceptors := connect.WithInterceptors(verificationmiddleware.NewAuthInterceptor(verificationCfg))
+	verificationH := verificationhandler.NewVerificationHandler(verificationSvc, verificationCfg)
+	internalVerificationH := verificationhandler.NewInternalVerificationHandler(verificationSvc, verificationCfg)
+	verificationPath, verificationHTTPHandler := verificationhandler.NewVerificationServiceHandler(verificationH, verificationInterceptors)
+	internalVerificationPath, internalVerificationHTTPHandler := verificationhandler.NewInternalVerificationServiceHandler(internalVerificationH, verificationInterceptors)
+	mux.Handle(verificationPath, verificationHTTPHandler)
+	mux.Handle(internalVerificationPath, internalVerificationHTTPHandler)
+	// Digio webhook + internal admin/user HTTP routes (own auth, unchanged paths).
+	verificationhandler.NewHTTPHandler(verificationSvc, verificationCfg).Register(mux)
 
 	// Enable reflection if configured
 	if cfg.Service.EnableReflection {
@@ -294,6 +368,7 @@ func main() {
 	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
 		checks := []readinessCheck{
 			readyCheck("database", pingReady(r.Context(), db.PingContext)),
+			readyCheck("verification-database", pingReady(r.Context(), verificationDB.PingContext)),
 			readyCheck("redis", func() error {
 				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 				defer cancel()
@@ -347,18 +422,51 @@ func main() {
 		}
 	}()
 
-	// Graceful Shutdown
+	// Listen explicitly so the verification consumers below only start once
+	// the socket is accepting connections (their UserClient dials localhost).
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("Failed to listen on %s: %v", addr, err)
+	}
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("Failed to serve: %v", err)
 		}
 	}()
+
+	// HTTP listener is accepting: start the verification NATS event bridge,
+	// account-deletion worker and retention/reaper loops.
+	if err := verificationEventBridge.Start(verificationWorkersCtx); err != nil {
+		log.Fatalf("Failed to start verification event bridge: %v", err)
+	}
+	if verificationCfg.Verification.ArtifactRetentionJobEnabled {
+		go runVerificationArtifactRetentionLoop(verificationWorkersCtx, verificationSvc, verificationCfg)
+	}
+	if verificationCfg.Verification.StaleAttemptReaperEnabled {
+		go runVerificationStaleAttemptReaperLoop(verificationWorkersCtx, verificationSvc, verificationCfg)
+	}
+	verificationDeletionWorkerStarted := false
+	if err := verificationDeletionWorker.Start(verificationWorkersCtx); err != nil {
+		log.Printf("Verification account deletion worker disabled: %v", err)
+	} else {
+		verificationDeletionWorkerStarted = true
+		log.Println("Verification account deletion worker started")
+	}
 
 	// Wait for interrupt signal to gracefully shutdown the server
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 	log.Println("Shutting down server...")
+
+	// Stop verification workers/bridge BEFORE draining the HTTP server
+	// (mirrors the standalone verification service's stopWorkers()-first
+	// shutdown order).
+	verificationWorkersCancel()
+	verificationEventBridge.Stop()
+	if verificationDeletionWorkerStarted {
+		verificationDeletionWorker.Stop()
+	}
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout) // Changed ctx, cancel to shutdownCtx, shutdownCancel
 	defer shutdownCancel()
@@ -372,6 +480,90 @@ func main() {
 	serviceCancel()
 
 	log.Println("Server exiting")
+}
+
+// connectVerificationDB opens the second pool against vihi_verification_db
+// (verification keeps its own database after the merge).
+func connectVerificationDB(cfg verificationconfig.DatabaseConfig) (*sqlx.DB, error) {
+	db, err := sqlx.Connect("postgres", cfg.DSN())
+	if err != nil {
+		return nil, fmt.Errorf("connect verification database: %w", err)
+	}
+	db.SetMaxOpenConns(cfg.MaxOpenConns)
+	db.SetMaxIdleConns(cfg.MaxIdleConns)
+	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
+	if err := db.Ping(); err != nil {
+		return nil, fmt.Errorf("ping verification database: %w", err)
+	}
+	return db, nil
+}
+
+// runVerificationArtifactRetentionLoop mirrors the retention loop from
+// vihi-verification-service cmd/server/main.go (behavior unchanged).
+func runVerificationArtifactRetentionLoop(ctx context.Context, verificationSvc *verificationservice.VerificationService, cfg *verificationconfig.Config) {
+	runOnce := func() {
+		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		result, err := verificationSvc.RunArtifactRetentionOnce(runCtx, verificationservice.ArtifactRetentionRequest{
+			DryRun:    cfg.Verification.ArtifactRetentionDryRun,
+			BatchSize: cfg.Verification.ArtifactRetentionBatchSize,
+		})
+		if err != nil {
+			log.Printf("artifact retention job failed: %v", err)
+			return
+		}
+		log.Printf(
+			"artifact retention job completed dry_run=%t scanned=%d deleted=%d failures=%d",
+			result.DryRun,
+			result.Scanned,
+			result.Deleted,
+			len(result.Failures),
+		)
+		for _, failure := range result.Failures {
+			log.Printf("artifact retention delete failed artifact_id=%s object_key=%s error=%s", failure.ArtifactID, failure.ObjectKey, failure.Error)
+		}
+	}
+
+	runOnce()
+	ticker := time.NewTicker(cfg.Verification.ArtifactRetentionInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runOnce()
+		}
+	}
+}
+
+// runVerificationStaleAttemptReaperLoop mirrors the stale-attempt reaper loop
+// from vihi-verification-service cmd/server/main.go (behavior unchanged).
+func runVerificationStaleAttemptReaperLoop(ctx context.Context, verificationSvc *verificationservice.VerificationService, cfg *verificationconfig.Config) {
+	runOnce := func() {
+		runCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		result, err := verificationSvc.ReapStaleAttempts(runCtx)
+		if err != nil {
+			log.Printf("stale-attempt reaper failed: %v", err)
+			return
+		}
+		if result.Scanned > 0 {
+			log.Printf("stale-attempt reaper completed scanned=%d recovered=%d timed_out=%d", result.Scanned, result.Recovered, result.TimedOut)
+		}
+	}
+
+	runOnce()
+	ticker := time.NewTicker(cfg.Verification.StaleAttemptReaperInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runOnce()
+		}
+	}
 }
 
 type readinessCheck struct {
@@ -399,7 +591,6 @@ func pingReady(ctx context.Context, fn func(context.Context) error) func() error
 		return fn(readyCtx)
 	}
 }
-
 
 func writeReadiness(w http.ResponseWriter, checks []readinessCheck) {
 	status := http.StatusOK

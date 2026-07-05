@@ -4,6 +4,9 @@ MAIN_PATH=cmd/server/main.go
 SDK_MODULE=git.xsenth.com/neosenth/vihi-gen-go
 MIGRATIONS_PATH=migrations
 DATABASE_URL?=postgres://vihi:vihi123@localhost:5432/vihi_db?sslmode=disable
+# Verification domain (merged from vihi-verification-service) keeps its own DB + migration set
+VERIFICATION_MIGRATIONS_PATH=migrations-verification
+VERIFICATION_DATABASE_URL?=postgres://vihi:vihi123@localhost:5432/vihi_verification_db?sslmode=disable
 
 .PHONY: all build run update-sdk tidy clean help test \
         migrate-up migrate-down migrate-status migrate-create migrate-force migrate-version \
@@ -103,6 +106,38 @@ migrate-drop: ## Drop everything in the database (WARNING: destructive)
 	@read -p "Are you sure? [y/N] " confirm && [ "$$confirm" = "y" ] || exit 1
 	migrate -path $(MIGRATIONS_PATH) -database "$(DATABASE_URL)" drop -f
 	@echo "Database dropped."
+
+migrate-verification-up: ## Apply all pending verification-domain migrations (vihi_verification_db)
+	@echo "Applying verification migrations..."
+	migrate -path $(VERIFICATION_MIGRATIONS_PATH) -database "$(VERIFICATION_DATABASE_URL)" up
+	@echo "Verification migrations applied successfully."
+
+migrate-verification-down: ## Rollback the last verification-domain migration
+	@echo "Rolling back last verification migration..."
+	migrate -path $(VERIFICATION_MIGRATIONS_PATH) -database "$(VERIFICATION_DATABASE_URL)" down 1
+	@echo "Verification migration rolled back successfully."
+
+migrate-verification-status: ## Show current verification-domain migration version
+	@echo "Current verification migration version:"
+	@migrate -path $(VERIFICATION_MIGRATIONS_PATH) -database "$(VERIFICATION_DATABASE_URL)" version 2>&1 || true
+
+migrate-verification-create: ## Create a new verification-domain migration (usage: make migrate-verification-create NAME=add_xyz)
+	@if [ -z "$(NAME)" ]; then \
+		echo "Error: NAME is required. Usage: make migrate-verification-create NAME=add_xyz"; \
+		exit 1; \
+	fi
+	@echo "Creating verification migration: $(NAME)..."
+	migrate create -ext sql -dir $(VERIFICATION_MIGRATIONS_PATH) -seq $(NAME)
+	@echo "Migration files created in $(VERIFICATION_MIGRATIONS_PATH)/"
+
+migrate-verification-force: ## Force set verification-domain migration version (usage: make migrate-verification-force VERSION=2)
+	@if [ -z "$(VERSION)" ]; then \
+		echo "Error: VERSION is required. Usage: make migrate-verification-force VERSION=2"; \
+		exit 1; \
+	fi
+	@echo "Force setting verification migration version to $(VERSION)..."
+	migrate -path $(VERIFICATION_MIGRATIONS_PATH) -database "$(VERIFICATION_DATABASE_URL)" force $(VERSION)
+	@echo "Version set to $(VERSION)."
 
 migrate-goto: ## Migrate to a specific version (usage: make migrate-goto VERSION=2)
 	@if [ -z "$(VERSION)" ]; then \
