@@ -118,7 +118,7 @@ type ServiceConfig struct {
 // MediaConfig holds media CDN settings (same bucket/domain as video-service for avatars).
 type MediaConfig struct {
 	BucketName string // S3 media bucket (e.g. vihi-media); avatars stored under /avatars
-	CDNDomain  string // CDN domain for media URLs (e.g. media.vihi.neosenth.com)
+	CDNDomain  string // CDN domain for media URLs (e.g. media.vihi.now)
 	AuthSecret string // Secret for signing media access tokens (JWT)
 }
 
