@@ -45,10 +45,6 @@ COPY --from=builder /app/bin/vihi-user-service .
 # Copy migrations (for running migrations)
 COPY --from=builder /app/migrations ./migrations
 
-# Copy verification-domain migrations (second migration set, applied against
-# vihi_verification_db by a separate migrate init container)
-COPY --from=builder /app/migrations-verification ./migrations-verification
-
 # Copy migrate binary for init container usage
 COPY --from=migrate /usr/local/bin/migrate /usr/local/bin/migrate
 

@@ -283,11 +283,8 @@ func Load() *Config {
 			AuthSecret: getEnv("MEDIA_CDN_AUTH_SECRET", ""),
 		},
 		Clients: ClientsConfig{
-			BookingServiceURL: getEnv("SERVICE_URL_BOOKING", "http://booking-service:8011"),
-			// Verification is merged into this binary, so the default is the
-			// in-process self URL (mirrors verification's USER_SERVICE_URL
-			// default of http://localhost:8001).
-			VerificationServiceURL: getEnv("SERVICE_URL_VERIFICATION", "http://localhost:8001"),
+			BookingServiceURL:      getEnv("SERVICE_URL_BOOKING", "http://booking-service:8011"),
+			VerificationServiceURL: getEnv("SERVICE_URL_VERIFICATION", "http://verification-service:8022"),
 			Timeout:                getEnvAsDuration("BOOKING_CLIENT_TIMEOUT", 5*time.Second),
 		},
 		// Note: CORS is handled by the gateway, not individual services
