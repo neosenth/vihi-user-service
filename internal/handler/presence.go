@@ -9,7 +9,7 @@ import (
 	"vihi-user-service/internal/presence"
 	"vihi-user-service/pkg/errutil"
 
-	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
+	userv1 "github.com/neosenth/vihi-gen-go/user/v1"
 )
 
 func presenceServiceOrError(ctx context.Context, service *presence.Service) (*presence.Service, error) {

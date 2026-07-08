@@ -36,7 +36,7 @@ import (
 	natspkg "vihi-user-service/pkg/nats"
 	"vihi-user-service/pkg/ratelimit"
 
-	"git.xsenth.com/neosenth/vihi-gen-go/user/v1/userv1connect"
+	"github.com/neosenth/vihi-gen-go/user/v1/userv1connect"
 )
 
 func main() {

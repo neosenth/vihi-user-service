@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
+	commonv1 "github.com/neosenth/vihi-gen-go/common/v1"
 )
 
 func TestNewConnectError_NilReturnsNil(t *testing.T) {

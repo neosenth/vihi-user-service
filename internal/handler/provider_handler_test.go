@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
+	userv1 "github.com/neosenth/vihi-gen-go/user/v1"
 
 	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/models"

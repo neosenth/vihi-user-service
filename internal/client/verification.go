@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	verificationv1 "git.xsenth.com/neosenth/vihi-gen-go/verification/v1"
-	"git.xsenth.com/neosenth/vihi-gen-go/verification/v1/verificationv1connect"
+	verificationv1 "github.com/neosenth/vihi-gen-go/verification/v1"
+	"github.com/neosenth/vihi-gen-go/verification/v1/verificationv1connect"
 	"github.com/google/uuid"
 
 	"vihi-user-service/internal/service"

@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	bookingv1 "git.xsenth.com/neosenth/vihi-gen-go/booking/v1"
-	"git.xsenth.com/neosenth/vihi-gen-go/booking/v1/bookingv1connect"
+	bookingv1 "github.com/neosenth/vihi-gen-go/booking/v1"
+	"github.com/neosenth/vihi-gen-go/booking/v1/bookingv1connect"
 
 	"vihi-user-service/internal/service"
 )

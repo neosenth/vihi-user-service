@@ -10,7 +10,7 @@ import (
 	"vihi-user-service/internal/repository"
 	"vihi-user-service/internal/service"
 
-	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
+	userv1 "github.com/neosenth/vihi-gen-go/user/v1"
 )
 
 // buildProviderProfileInput converts proto request fields into the service input.

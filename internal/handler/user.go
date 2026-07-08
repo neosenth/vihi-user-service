@@ -18,8 +18,8 @@ import (
 	"vihi-user-service/internal/service"
 	"vihi-user-service/pkg/errutil"
 
-	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
-	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
+	commonv1 "github.com/neosenth/vihi-gen-go/common/v1"
+	userv1 "github.com/neosenth/vihi-gen-go/user/v1"
 )
 
 // UserHandler implements the UserService gRPC service.

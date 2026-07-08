@@ -41,8 +41,8 @@ VIHI User Service handles all aspects of user identity, multi-provider authentic
 | Database | PostgreSQL |
 | Cache | Redis |
 | Message Queue | NATS JetStream (for OTP notifications) |
-| Proto Registry | [VIHI Proto Registry](https://git.xsenth.com/neosenth/vihi-proto-registry) |
-| Go SDK | [VIHI Gen-Go](https://git.xsenth.com/neosenth/vihi-gen-go) |
+| Proto Registry | [VIHI Proto Registry](https://github.com/neosenth/vihi-proto-registry) |
+| Go SDK | [VIHI Gen-Go](https://github.com/neosenth/vihi-gen-go) |
 
 ## 📁 Project Structure
 
@@ -248,7 +248,7 @@ This service uses the centralized VIHI gRPC distribution system. API changes mus
 make update-sdk
 
 # Or manually
-go get -u git.xsenth.com/neosenth/vihi-gen-go
+go get -u github.com/neosenth/vihi-gen-go
 ```
 
 ## 🛡️ License
