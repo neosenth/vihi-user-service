@@ -207,6 +207,21 @@ func (h *UserHandler) UpdateUser(ctx context.Context, req *connect.Request[userv
 		return nil, errutil.NewInvalidArgumentError(ctx, "invalid user id format", map[string]string{"id": "must be a valid UUID"})
 	}
 
+	// The target id arrives in the request body, so it must be checked against
+	// the authenticated caller — otherwise any signed-in user can rewrite any
+	// other user's profile by passing a different id. Admins keep the ability to
+	// edit other users (the console relies on it); everyone else is limited to
+	// themselves.
+	requesterID := middleware.GetUserIDFromContext(ctx)
+	requesterRole := middleware.GetRoleFromContext(ctx)
+	if requesterID == "" {
+		return nil, errutil.NewPermissionDeniedError(ctx, "cannot update this user", nil)
+	}
+	if requesterID != id.String() &&
+		requesterRole != models.RoleAdmin && requesterRole != models.RoleSuperAdmin {
+		return nil, errutil.NewPermissionDeniedError(ctx, "cannot update this user", nil)
+	}
+
 	user, err := h.service.GetUser(ctx, id)
 	if err != nil {
 		return nil, err

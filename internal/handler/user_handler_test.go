@@ -83,8 +83,8 @@ func TestUserHandler_GetMe_Success(t *testing.T) {
 
 func TestUserHandler_UpdateUser_DateOfBirthAcceptsAdultDOB(t *testing.T) {
 	h, userRepo := mustNewUserHandlerWithFakes(t)
-	ctx := context.Background()
 	userID := uuid.New()
+	ctx := middleware.SetUserContext(context.Background(), userID.String(), models.RoleUser)
 	u := &models.User{
 		ID: userID, Username: "adult", Email: strPtr("adult@example.com"),
 		Role: models.RoleUser, Verified: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
@@ -112,8 +112,8 @@ func TestUserHandler_UpdateUser_DateOfBirthRejectsInvalidValues(t *testing.T) {
 	for name, dob := range cases {
 		t.Run(name, func(t *testing.T) {
 			h, userRepo := mustNewUserHandlerWithFakes(t)
-			ctx := context.Background()
 			userID := uuid.New()
+			ctx := middleware.SetUserContext(context.Background(), userID.String(), models.RoleUser)
 			u := &models.User{
 				ID: userID, Username: "notadult", Email: strPtr("notadult@example.com"),
 				Role: models.RoleUser, Verified: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
@@ -621,4 +621,74 @@ func TestInternalUserServiceHandler_StaffUpsertServicePackage_InvalidUUID(t *tes
 	require.Error(t, err)
 	assert.Nil(t, resp)
 	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+}
+
+// UpdateUser takes the target id from the request body. Without an ownership
+// check any signed-in user could rewrite anyone else's profile, so these pin
+// the three cases: a stranger is refused, the owner succeeds, and an admin may
+// still edit others (the console depends on that).
+func TestUserHandler_UpdateUser_RejectsOtherUsersProfile(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	victimID := uuid.New()
+	attackerID := uuid.New()
+	victim := &models.User{
+		ID: victimID, Username: "victim", Email: strPtr("victim@example.com"),
+		Role: models.RoleUser, Verified: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	require.NoError(t, userRepo.Create(context.Background(), victim))
+
+	ctx := middleware.SetUserContext(context.Background(), attackerID.String(), models.RoleUser)
+	resp, err := h.UpdateUser(ctx, connect.NewRequest(&userv1.UpdateUserRequest{
+		Id:       victimID.String(),
+		Username: strPtr("pwned"),
+	}))
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, connect.CodePermissionDenied, connect.CodeOf(err))
+
+	unchanged, err := userRepo.GetByID(context.Background(), victimID)
+	require.NoError(t, err)
+	assert.Equal(t, "victim", unchanged.Username)
+}
+
+func TestUserHandler_UpdateUser_AllowsOwnProfile(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	userID := uuid.New()
+	u := &models.User{
+		ID: userID, Username: "self", Email: strPtr("self@example.com"),
+		Role: models.RoleUser, Verified: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	require.NoError(t, userRepo.Create(context.Background(), u))
+
+	ctx := middleware.SetUserContext(context.Background(), userID.String(), models.RoleUser)
+	resp, err := h.UpdateUser(ctx, connect.NewRequest(&userv1.UpdateUserRequest{
+		Id:       userID.String(),
+		Username: strPtr("renamed"),
+	}))
+
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, "renamed", resp.Msg.User.Username)
+}
+
+func TestUserHandler_UpdateUser_AllowsAdminEditingOthers(t *testing.T) {
+	h, userRepo := mustNewUserHandlerWithFakes(t)
+	targetID := uuid.New()
+	adminID := uuid.New()
+	target := &models.User{
+		ID: targetID, Username: "target", Email: strPtr("target@example.com"),
+		Role: models.RoleUser, Verified: true, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	require.NoError(t, userRepo.Create(context.Background(), target))
+
+	ctx := middleware.SetUserContext(context.Background(), adminID.String(), models.RoleAdmin)
+	resp, err := h.UpdateUser(ctx, connect.NewRequest(&userv1.UpdateUserRequest{
+		Id:       targetID.String(),
+		Username: strPtr("moderated"),
+	}))
+
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, "moderated", resp.Msg.User.Username)
 }
