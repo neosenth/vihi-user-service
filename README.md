@@ -41,8 +41,8 @@ VIHI User Service handles all aspects of user identity, multi-provider authentic
 | Database | PostgreSQL |
 | Cache | Redis |
 | Message Queue | NATS JetStream (for OTP notifications) |
-| Proto Registry | [VIHI Proto Registry](https://github.com/neosenth/vihi-proto-registry) |
-| Go SDK | [VIHI Gen-Go](https://github.com/neosenth/vihi-gen-go) |
+| Proto Registry | [VIHI Proto Registry](https://github.com/neosenth/pivot-vihi-proto-registry) |
+| Go SDK | [VIHI Gen-Go](https://github.com/neosenth/pivot-vihi-gen-go) (module path stays `github.com/neosenth/vihi-gen-go`) |
 
 ## 📁 Project Structure
 
@@ -247,8 +247,13 @@ This service uses the centralized VIHI gRPC distribution system. API changes mus
 # Update SDK to latest version
 make update-sdk
 
-# Or manually
-go get -u github.com/neosenth/vihi-gen-go
+# Or manually — the module path is github.com/neosenth/vihi-gen-go, but it is
+# hosted in neosenth/pivot-vihi-gen-go, so the fetch URL must be rewritten
+# (`make update-sdk` does this for you):
+GIT_CONFIG_COUNT=1 \
+GIT_CONFIG_KEY_0=url.https://github.com/neosenth/pivot-vihi-gen-go.insteadOf \
+GIT_CONFIG_VALUE_0=https://github.com/neosenth/vihi-gen-go \
+  go get -u github.com/neosenth/vihi-gen-go
 ```
 
 ## 🛡️ License
