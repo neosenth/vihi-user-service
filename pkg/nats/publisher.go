@@ -40,11 +40,12 @@ func NewPublisher(servers []string, authToken, emailSubject, smsSubject, userEve
 	if natsServers == "" {
 		return nil, fmt.Errorf("NATS server URL is empty")
 	}
-	if strings.TrimSpace(authToken) == "" {
-		return nil, fmt.Errorf("NATS auth token is empty")
-	}
 
-	nc, err := nats.Connect(natsServers, nats.Token(authToken), nats.Name("vihi-user-service-otp-publisher"))
+	natsOpts := []nats.Option{nats.Name("vihi-user-service-otp-publisher")}
+	if token := strings.TrimSpace(authToken); token != "" {
+		natsOpts = append(natsOpts, nats.Token(token))
+	}
+	nc, err := nats.Connect(natsServers, natsOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to NATS: %w", err)
 	}

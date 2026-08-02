@@ -39,9 +39,6 @@ func StartAccountDeletionCleanupConsumer(
 	if len(servers) == 0 {
 		return nil, fmt.Errorf("no NATS server URL provided")
 	}
-	if strings.TrimSpace(authToken) == "" {
-		return nil, fmt.Errorf("NATS auth token is empty")
-	}
 	if strings.TrimSpace(subject) == "" {
 		return nil, fmt.Errorf("NATS user event subject is empty")
 	}
@@ -49,7 +46,11 @@ func StartAccountDeletionCleanupConsumer(
 		return nil, fmt.Errorf("NATS durable name is empty")
 	}
 
-	nc, err := nats.Connect(strings.Join(servers, ","), nats.Token(authToken), nats.Name("vihi-user-service-account-deletion-consumer"))
+	natsOpts := []nats.Option{nats.Name("vihi-user-service-account-deletion-consumer")}
+	if token := strings.TrimSpace(authToken); token != "" {
+		natsOpts = append(natsOpts, nats.Token(token))
+	}
+	nc, err := nats.Connect(strings.Join(servers, ","), natsOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("connect to NATS: %w", err)
 	}
