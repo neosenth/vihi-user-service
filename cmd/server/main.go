@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -24,8 +25,8 @@ import (
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 
-	"vihi-user-service/internal/config"
 	"vihi-user-service/internal/client"
+	"vihi-user-service/internal/config"
 	"vihi-user-service/internal/handler"
 	"vihi-user-service/internal/middleware"
 	"vihi-user-service/internal/presence"
@@ -286,6 +287,36 @@ func main() {
 		log.Println("gRPC reflection enabled")
 	}
 
+	// Account deletion is the one piece of scheduled work that cannot wait for
+	// traffic. Deletions are scheduled 30 days out; the in-process ticker below
+	// only runs while a container is alive, and on a scale-to-zero deployment
+	// that is "whenever somebody happens to visit". A user who asked to be
+	// deleted should not depend on that. Cloud Scheduler calls this daily.
+	//
+	// Idempotent: it only processes jobs already past their scheduled date, so a
+	// repeated call is a no-op. Guarded by a shared secret because the service is
+	// publicly reachable and this touches the database.
+	mux.HandleFunc("/internal/process-deletions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		want := os.Getenv("INTERNAL_JOB_TOKEN")
+		if want == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Internal-Job-Token")), []byte(want)) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		if err := userService.ProcessDueAccountDeletionJobs(ctx, 200); err != nil {
+			log.Printf("scheduled account deletion processing failed: %v", err)
+			http.Error(w, "processing failed", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+
 	// Health check
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -399,7 +430,6 @@ func pingReady(ctx context.Context, fn func(context.Context) error) func() error
 		return fn(readyCtx)
 	}
 }
-
 
 func writeReadiness(w http.ResponseWriter, checks []readinessCheck) {
 	status := http.StatusOK
