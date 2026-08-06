@@ -100,22 +100,9 @@ func main() {
 	db.SetMaxIdleConns(cfg.Database.MaxIdleConns)
 	db.SetConnMaxLifetime(cfg.Database.ConnMaxLifetime)
 
-	// Retry connecting to Database
-	var pingErr error
-	for i := 0; i < 5; i++ {
-		pingErr = db.Ping()
-		if pingErr == nil {
-			break
-		}
-		log.Printf("Failed to ping Database (attempt %d/5): %v", i+1, pingErr)
-		time.Sleep(2 * time.Second)
-	}
-
-	if pingErr != nil {
-		log.Fatalf("Failed to connect to Database after retries: %v", pingErr)
-	}
-
-	log.Println("Successfully connected to Database")
+	// No startup ping: on scale-to-zero a ping here means every bot that
+	// cold-starts the container wakes Postgres before anyone asked for data.
+	// The pool dials on first real query. See LAZY_DB_PLAN.md.
 	defer db.Close()
 
 	// Initialize Repositories
@@ -352,13 +339,19 @@ func main() {
 		IdleTimeout:       cfg.Server.IdleTimeout,
 	}
 
-	// Start background cleanup goroutine for expired sessions and OTPs
+	// Start background cleanup goroutine for expired sessions and OTPs.
+	//
+	// There is deliberately NO deletion sweep at startup. It used to run one
+	// here, which meant every bot that cold-started the container issued a
+	// query and woke Postgres before any user had asked for anything -- on
+	// scale-to-zero that was the single most expensive line in the service.
+	// The obligation is owned by the vihi-account-deletion-daily Cloud
+	// Scheduler job (17 2 * * * -> /internal/process-deletions), which exists
+	// precisely so this work does not depend on someone happening to visit.
+	// The hourly ticker below is a best-effort extra: its first tick is at
+	// +1h, which outlives the ~15-minute container, so in practice it only
+	// fires when real traffic keeps the instance alive. See LAZY_DB_PLAN.md.
 	cleanupTicker := time.NewTicker(1 * time.Hour)
-	go func() {
-		if err := userService.ProcessDueAccountDeletionJobs(context.Background(), 50); err != nil {
-			log.Printf("Failed to process due account deletion jobs on startup: %v", err)
-		}
-	}()
 	go func() {
 		for range cleanupTicker.C {
 			ctx := context.Background()
