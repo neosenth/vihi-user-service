@@ -264,6 +264,8 @@ func main() {
 		userv1connect.InternalUserServiceName,
 	)
 	mux := http.NewServeMux()
+	userService.SetProfessionalImportRepository(repository.NewProfessionalImportRepository(db))
+	mux.Handle("/internal/professional-imports/", handler.NewProfessionalImportHandler(userService))
 	mux.Handle(path, userH)
 	mux.Handle(internalPath, internalH)
 

@@ -1199,6 +1199,7 @@ func (r *userRepository) PurgeUserLocalData(ctx context.Context, userID uuid.UUI
 		args  []any
 	}{
 		{`DELETE FROM sessions WHERE user_id = $1`, []any{userID}},
+		{`DELETE FROM professional_imports WHERE user_id = $1`, []any{userID}},
 		{`DELETE FROM otps WHERE user_id = $1`, []any{userID}},
 		{`DELETE FROM follows WHERE follower_id = $1 OR following_id = $1`, []any{userID}},
 		{`DELETE FROM user_blocks WHERE blocker_id = $1 OR blocked_id = $1`, []any{userID}},

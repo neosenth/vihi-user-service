@@ -77,6 +77,8 @@ func (s *UserService) getPasswordValidationConfig() *password.ValidationConfig {
 }
 
 type UserService struct {
+	professionalImportRepo repository.ProfessionalImportRepository
+
 	userRepo      repository.UserRepository
 	sessionRepo   repository.SessionRepository
 	sessionCache  repository.SessionCache
@@ -1080,8 +1082,18 @@ func (s *UserService) VerifyPhoneLoginOTP(ctx context.Context, phone, code, devi
 		return nil, "", "", time.Time{}, false, err
 	}
 
-	// Check if user exists
-	user, err := s.userRepo.GetByPhone(ctx, phone)
+	// A verified phone can claim a staff-prepared import without creating a
+	// second account. No phone is attached before this successful OTP check.
+	var user *models.User
+	if s.professionalImportRepo != nil {
+		user, err = s.professionalImportRepo.ClaimPending(ctx, phone)
+		if err != nil {
+			return nil, "", "", time.Time{}, false, err
+		}
+	}
+	if user == nil {
+		user, err = s.userRepo.GetByPhone(ctx, phone)
+	}
 	isNewUser := false
 	if err == errutil.ErrNotFound {
 		// Create new user with auto-generated username
