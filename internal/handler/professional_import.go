@@ -51,6 +51,7 @@ func NewProfessionalImportHandler(svc *service.UserService) http.Handler {
 		dec.DisallowUnknownFields()
 		var id uuid.UUID
 		created := false
+		var account *repository.ProfessionalImportAccount
 		switch r.URL.Path {
 		case "/internal/professional-imports/prepare":
 			var in prepareImportJSON
@@ -72,6 +73,27 @@ func NewProfessionalImportHandler(svc *service.UserService) http.Handler {
 				return
 			}
 			id, err = svc.GetProfessionalImport(r.Context(), in.InstagramHandle)
+		case "/internal/professional-imports/account", "/internal/professional-imports/claim-phone":
+			var in struct {
+				UserID             uuid.UUID `json:"userId"`
+				InstagramHandle    string    `json:"instagramHandle"`
+				ClaimPhone         string    `json:"claimPhone"`
+				ExpectedClaimPhone string    `json:"expectedClaimPhone"`
+				StaffID            uuid.UUID `json:"staffId"`
+			}
+			if err = dec.Decode(&in); err != nil {
+				fail(400, "invalid import account payload")
+				return
+			}
+			if err = dec.Decode(new(any)); err != io.EOF {
+				fail(400, "single JSON value required")
+				return
+			}
+			if r.URL.Path == "/internal/professional-imports/account" {
+				account, err = svc.LookupProfessionalImport(r.Context(), in.UserID, in.InstagramHandle)
+			} else {
+				account, err = svc.SetProfessionalImportClaimPhone(r.Context(), in.UserID, in.ExpectedClaimPhone, in.ClaimPhone, in.StaffID)
+			}
 		default:
 			fail(404, "unknown import operation")
 			return
@@ -90,6 +112,10 @@ func NewProfessionalImportHandler(svc *service.UserService) http.Handler {
 			fail(status, "professional import unavailable or identity conflict")
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"userId": id.String(), "created": created})
+		if account != nil {
+			json.NewEncoder(w).Encode(account)
+		} else {
+			json.NewEncoder(w).Encode(map[string]any{"userId": id.String(), "created": created})
+		}
 	})
 }

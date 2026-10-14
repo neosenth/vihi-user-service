@@ -24,6 +24,12 @@ func (r *claimTestRepository) Prepare(context.Context, repository.ProfessionalIm
 func (r *claimTestRepository) GetUnclaimed(context.Context, string) (uuid.UUID, error) {
 	return uuid.Nil, errutil.ErrNotFound
 }
+func (r *claimTestRepository) Lookup(context.Context, uuid.UUID, string) (*repository.ProfessionalImportAccount, error) {
+	return nil, errutil.ErrNotFound
+}
+func (r *claimTestRepository) SetClaimPhone(context.Context, uuid.UUID, string, string) (*repository.ProfessionalImportAccount, error) {
+	return nil, errutil.ErrNotFound
+}
 func (r *claimTestRepository) ClaimPending(_ context.Context, phone string) (*models.User, error) {
 	r.calls++
 	if r.user != nil {

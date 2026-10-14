@@ -29,6 +29,52 @@ func TestImportPrepareRejectsExistingIdentityWithoutWrites(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestImportClaimPhoneChangesFailClosed(t *testing.T) {
+	for _, test := range []struct {
+		name, stored string
+		exists, used bool
+		want         error
+	}{
+		{"claimed account", "", false, false, errutil.ErrNotFound},
+		{"stale reservation", "+919999999999", true, false, errutil.ErrAlreadyExists},
+		{"phone already owned", "+000123456789", true, true, errutil.ErrAlreadyExists},
+		{"replace placeholder", "+000123456789", true, false, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			id := uuid.New()
+			mock.ExpectBegin()
+			rows := sqlmock.NewRows([]string{"user_id", "instagram_handle", "username", "claim_phone"})
+			if test.exists {
+				rows.AddRow(id, "example", "example_pro", test.stored)
+			}
+			mock.ExpectQuery(`SELECT p.user_id`).WithArgs(id).WillReturnRows(rows)
+			if test.exists && test.stored == "+000123456789" {
+				mock.ExpectQuery(`SELECT EXISTS`).WithArgs("+919980118729", id).WillReturnRows(sqlmock.NewRows([]string{"used"}).AddRow(test.used))
+			}
+			if test.want == nil {
+				mock.ExpectExec(`UPDATE professional_imports SET claim_phone`).WithArgs("+919980118729", id).WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
+			} else {
+				mock.ExpectRollback()
+			}
+			out, err := NewProfessionalImportRepository(db).SetClaimPhone(context.Background(), id, "+000123456789", "+919980118729")
+			if test.want != nil {
+				require.ErrorIs(t, err, test.want)
+				require.Nil(t, out)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, id, out.UserID)
+				require.Equal(t, "+919980118729", out.ClaimPhone)
+				require.False(t, out.Claimed)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func TestImportPrepareRollsBackUserIfReservationConflicts(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

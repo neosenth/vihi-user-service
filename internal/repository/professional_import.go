@@ -20,6 +20,16 @@ type ProfessionalImportRepository interface {
 	Prepare(context.Context, ProfessionalImportInput) (uuid.UUID, bool, error)
 	GetUnclaimed(context.Context, string) (uuid.UUID, error)
 	ClaimPending(context.Context, string) (*models.User, error)
+	Lookup(context.Context, uuid.UUID, string) (*ProfessionalImportAccount, error)
+	SetClaimPhone(context.Context, uuid.UUID, string, string) (*ProfessionalImportAccount, error)
+}
+
+type ProfessionalImportAccount struct {
+	UserID          uuid.UUID `json:"userId"`
+	InstagramHandle string    `json:"instagramHandle"`
+	Username        string    `json:"username"`
+	ClaimPhone      string    `json:"claimPhone"`
+	Claimed         bool      `json:"claimed"`
 }
 
 type professionalImportRepository struct{ db *sql.DB }
@@ -96,7 +106,7 @@ func (r *professionalImportRepository) ClaimPending(ctx context.Context, phone s
 	}
 	defer tx.Rollback()
 	var id uuid.UUID
-	err = tx.QueryRowContext(ctx, `SELECT user_id FROM professional_imports WHERE claim_phone=$1 AND claimed_at IS NULL FOR UPDATE`, phone).Scan(&id)
+	err = tx.QueryRowContext(ctx, `SELECT user_id FROM professional_imports WHERE claim_phone=$1 AND claim_phone NOT LIKE '+000%' AND claimed_at IS NULL FOR UPDATE`, phone).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -133,4 +143,51 @@ func (r *professionalImportRepository) ClaimPending(ctx context.Context, phone s
 		return nil, err
 	}
 	return user, nil
+}
+
+func (r *professionalImportRepository) Lookup(ctx context.Context, id uuid.UUID, handle string) (*ProfessionalImportAccount, error) {
+	var out ProfessionalImportAccount
+	err := r.db.QueryRowContext(ctx, `SELECT p.user_id,p.instagram_handle,u.username,p.claim_phone,p.claimed_at IS NOT NULL FROM professional_imports p JOIN users u ON u.id=p.user_id WHERE p.user_id=$1 OR p.instagram_handle=$2`, id, handle).Scan(&out.UserID, &out.InstagramHandle, &out.Username, &out.ClaimPhone, &out.Claimed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errutil.ErrNotFound
+	}
+	return &out, err
+}
+
+// SetClaimPhone changes a reservation, never an account credential. Locking
+// the same row as OTP claim prevents a race with the professional claiming it.
+func (r *professionalImportRepository) SetClaimPhone(ctx context.Context, id uuid.UUID, expected, phone string) (*ProfessionalImportAccount, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var out ProfessionalImportAccount
+	err = tx.QueryRowContext(ctx, `SELECT p.user_id,p.instagram_handle,u.username,p.claim_phone FROM professional_imports p JOIN users u ON u.id=p.user_id WHERE p.user_id=$1 AND p.claimed_at IS NULL AND NOT u.verified AND u.phone IS NULL AND u.email IS NULL AND u.password_hash IS NULL AND NOT u.is_banned AND NOT u.deletion_pending FOR UPDATE OF p,u`, id).Scan(&out.UserID, &out.InstagramHandle, &out.Username, &out.ClaimPhone)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errutil.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if out.ClaimPhone != expected {
+		return nil, errutil.ErrAlreadyExists
+	}
+	var used bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE phone=$1) OR EXISTS(SELECT 1 FROM professional_imports WHERE claim_phone=$1 AND user_id<>$2)`, phone, id).Scan(&used)
+	if err != nil {
+		return nil, err
+	}
+	if used {
+		return nil, errutil.ErrAlreadyExists
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE professional_imports SET claim_phone=$1 WHERE user_id=$2 AND claimed_at IS NULL`, phone, id)
+	if err != nil {
+		return nil, importConflict(err)
+	}
+	out.ClaimPhone = phone
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
